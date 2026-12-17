@@ -26,8 +26,11 @@ from dm_mcp.domain.mcp.providers.data import DataMCPProvider
 from dm_mcp.domain.mcp.providers.generic_sql import GenericSqlMCPProvider
 from dm_mcp.domain.mcp.providers.inspection import InspectionMCPProvider
 from dm_mcp.domain.mcp.providers.metadata import MetadataMCPProvider
+from dm_mcp.domain.mcp.providers.ops import OpsMCPProvider
 from dm_mcp.domain.mcp.providers.query_exec import QueryExecMCPProvider
 from dm_mcp.domain.mcp.registry import MCPFunctionRegistry
+from dm_mcp.domain.mcp.sql_guard import SqlGuard
+from dm_mcp.domain.mcp.sql_guard.builtin_functions import load_allowlist
 from dm_mcp.infra.middleware import ExceptionHandlerMiddleware
 from dm_mcp.infra.middleware.audit_http import AuditHTTPMiddleware
 from dm_mcp.infra.middleware.auth_context_sync import AuthContextSyncMiddleware
@@ -93,7 +96,7 @@ class MCPServer(Generic[T_Settings, T_Context]):
     def _load_mcp_providers(self) -> None:
         """加载MCP提供者
 
-        加载函数式Provider和连接池Provider。
+        加载函数式Provider和连接池Provider；只读守卫在这里构造一次并注入。
         """
         # 创建函数式 MCP Provider（它会有自己的 router）
         function_provider = FunctionMCPProvider()
@@ -108,6 +111,11 @@ class MCPServer(Generic[T_Settings, T_Context]):
             self.context.datasource_service,
         )
 
+        # 只读守卫只构造一次，注入两个要判定 SQL 的 Provider：三个经守卫的工具共用
+        # 同一个实例（spec 4.3.8）。生效名单是内置函数名单与守卫配置给出的扩展
+        # 名单的并集（spec 4.3.6）；名单资源缺失等构造期错误在此暴露
+        sql_guard = SqlGuard(allowlist=load_allowlist(self.settings.sql_guard))
+
         providers = [
             function_provider,
             MetadataMCPProvider(
@@ -115,16 +123,15 @@ class MCPServer(Generic[T_Settings, T_Context]):
                 self.context.db_config_service,
                 self.context.db_metadata_service,
             ),
-            QueryExecMCPProvider(
-                self.context.datasource_service,
-            ),
+            QueryExecMCPProvider(self.context.datasource_service, sql_guard=sql_guard),
             DpcClusterMCPProvider(
                 self.context.datasource_service,
             ),
-            InspectionMCPProvider(
+            InspectionMCPProvider(self.context.datasource_service, sql_guard=sql_guard),
+            DataMCPProvider(
                 self.context.datasource_service,
             ),
-            DataMCPProvider(
+            OpsMCPProvider(
                 self.context.datasource_service,
             ),
             generic_sql_provider,

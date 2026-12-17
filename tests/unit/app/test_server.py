@@ -11,6 +11,9 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch, PropertyMock
 
 import pytest
 
+# dm_mcp 包未带 py.typed 标记，mypy 对本仓库自身包的 import 报 import-untyped（项目现状）
+from dm_mcp.infra.config.sql_guard_config import SqlGuardConfig  # type: ignore[import-untyped]
+
 # 添加项目根目录到 Python 路径
 project_root = Path(__file__).parent.parent.parent.parent.resolve()
 src_path = (project_root / "src").resolve()
@@ -35,6 +38,8 @@ def create_mock_settings():
     mock.pool.max_size = 10
     mock.pool.min_size = 1
     mock.logging.level = "INFO"
+    # 装配点把守卫配置交给守卫去加载扩展名单（spec 4.3.6），它要是真实的配置节
+    mock.sql_guard = SqlGuardConfig()
     mock.to_env = MagicMock(return_value={})
     return mock
 
@@ -93,8 +98,8 @@ class TestMCPServerProvidersLoading:
         # Verify providers were added
         mock_context.mcp_service.add_mcp_providers.assert_called_once()
         call_args = mock_context.mcp_service.add_mcp_providers.call_args[0][0]
-        # Should have Function, Metadata, QueryExec, DpcCluster, Inspection, Data, GenericSql
-        assert len(call_args) == 7
+        # Should have Function, Metadata, QueryExec, DpcCluster, Inspection, Data, Ops, GenericSql
+        assert len(call_args) == 8
 
     @patch("dm_mcp.app.server.FunctionMCPProvider")
     @patch("dm_mcp.app.server.MCPFunctionRegistry")

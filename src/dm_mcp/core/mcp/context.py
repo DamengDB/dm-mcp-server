@@ -15,6 +15,7 @@ from dm_mcp.core.auth.auth_context import AuthContext
 from dm_mcp.infra.persistence.datasource_context import DatasourceContext
 from dm_mcp.infra.metrics.metrics_context import MetricsContext
 from dm_mcp.infra.config.settings import Settings
+from dm_mcp.infra.config.token_auth_config import TokenConfig
 
 logger = logging.getLogger(__name__)
 
@@ -141,23 +142,29 @@ class MCPContext(BaseModel):
 
     @classmethod
     async def build_for_stdio(
-        cls, settings: Settings, datasource_service: Any | None = None
+        cls,
+        settings: Settings,
+        datasource_service: Any | None = None,
+        token_config: TokenConfig | None = None,
     ) -> "MCPContext":
         """为 stdio 模式构建请求上下文
 
-        创建匿名认证上下文、指标上下文和数据源上下文。
+        通过可选 Token 建立身份，检查默认数据源授权并构建请求上下文。
 
         Args:
             settings: 服务器设置对象
             datasource_service: 数据源服务（可选，用于通过名称查找 UUID）
+            token_config: 已验证的 stdio Token 配置（可选）
 
         Returns:
             MCPContext: 构建好的 MCP 上下文对象
         """
+        # stdio 使用经过 validate_token 验证的身份，而非固定匿名身份。
         auth = AuthContext(
-            user_id="anonymous",
-            auth_type="anonymous",
-            token=None,
+            user_id=token_config.user_id if token_config else "anonymous",
+            auth_type="token" if token_config else "anonymous",
+            token=token_config.token if token_config else None,
+            datasource_ids=token_config.datasource_ids if token_config else [],
         )
         metrics = MetricsContext()
 
@@ -165,17 +172,23 @@ class MCPContext(BaseModel):
         # 优先级：1. 持久化的默认数据源 2. "primary"
         ds_name = "primary"
         if datasource_service:
-            try:
-                # 优先从数据库读取持久化的默认数据源
-                ds_name = await datasource_service.get_default_datasource()
-            except Exception as e:
-                logger.warning(f"获取持久化默认数据源失败: {e}")
+            ds_name = await datasource_service.get_default_datasource()
 
         # 通过名称查找数据源 UUID
         datasource_id = _TEMP_DATASOURCE_UUID  # 固定临时 UUID（保证一致性）
         if datasource_service:
-            ds = await datasource_service.get_datasource(ds_name)
+            ds = await datasource_service.get_datasource(ds_name, skip_authz=True)
             if ds:
+                from dm_mcp.core.exceptions.auth_errors import AuthorizationError
+
+                if token_config and str(ds.id) not in auth.datasource_ids:
+                    raise AuthorizationError(
+                        f"stdio Token 无权访问默认数据源 '{ds_name}'"
+                    )
+                if not token_config and ds.owner_id is not None:
+                    raise AuthorizationError(
+                        f"默认数据源 '{ds_name}' 非公共数据源，请配置 SERVER__STDIO_TOKEN"
+                    )
                 datasource_id = ds.id
             else:
                 # 如果找不到数据源，使用默认 UUID（可能会在后续使用时失败）

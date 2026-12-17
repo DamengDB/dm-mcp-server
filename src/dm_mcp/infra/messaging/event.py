@@ -94,6 +94,14 @@ class EventService(BaseService):
             owner=owner,
         )
         subs = self._subs.setdefault(event_type, [])
+        # 相同 handler 重复装配时保持单个订阅，避免事件处理执行两次。
+        for existing in subs:
+            if (
+                existing.handler == handler
+                and existing.owner == owner
+                and existing.priority == priority
+            ):
+                return existing
         subs.append(sub)
         # 稳定排序保证同优先级时注册顺序保留
         subs.sort(key=lambda s: s.priority)

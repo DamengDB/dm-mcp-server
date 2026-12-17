@@ -639,8 +639,49 @@ class MCPService(BaseService):
     def _format_exception_detail(e: Exception) -> str:
         """格式化异常详情，处理 TimeoutError 等特殊场景。"""
         if isinstance(e, TimeoutError):
-            return (str(e) or "").strip() or "the execution of the statement timed out"
+            return (str(e) or "").strip() or "SQL 或工具执行超时"
+        if isinstance(e, DmMCPError):
+            return e.message
         return str(e)
+
+    @staticmethod
+    def _tool_error_payload_from_exception(
+        e: Exception,
+        *,
+        generic_error_code: str = "TOOL_EXECUTION_ERROR",
+        elapsed_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """将异常转为 MCP 工具错误 JSON 载荷。"""
+        if isinstance(e, MCPExecutionError):
+            return {"error": e.error_code, "message": e.message}
+        if isinstance(e, DmMCPError):
+            payload: dict[str, Any] = {"error": e.error_code, "message": e.message}
+            if e.error_code == "QUERY_TIMEOUT":
+                if elapsed_ms is not None:
+                    payload["elapsed_ms"] = elapsed_ms
+                if "timeout_s" in e.details:
+                    payload["timeout_s"] = e.details["timeout_s"]
+            return payload
+        return {
+            "error": generic_error_code,
+            "message": MCPService._format_exception_detail(e),
+        }
+
+    @staticmethod
+    def _tool_error_text_from_exception(
+        e: Exception,
+        *,
+        generic_error_code: str = "TOOL_EXECUTION_ERROR",
+        elapsed_ms: int | None = None,
+    ) -> str:
+        return DataSerializer.serialize(
+            MCPService._tool_error_payload_from_exception(
+                e,
+                generic_error_code=generic_error_code,
+                elapsed_ms=elapsed_ms,
+            ),
+            indent=2,
+        )
 
     async def _timed_execute(
         self,
@@ -668,9 +709,7 @@ class MCPService(BaseService):
                 f"{log_prefix}业务错误: {name}, 错误码: {e.error_code}, 消息: {e.message}",
                 extra=log_extra,
             )
-            return DataSerializer.serialize(
-                {"error": e.error_code, "message": e.message}, indent=2
-            )
+            return self._tool_error_text_from_exception(e)
 
         except DmMCPError as e:
             elapsed = timer.elapsed_ms
@@ -679,8 +718,8 @@ class MCPService(BaseService):
                 f"{log_prefix}业务错误: {name}, 错误码: {e.error_code}, 消息: {e.message}",
                 extra=log_extra,
             )
-            return DataSerializer.serialize(
-                {"error": e.error_code, "message": e.message}, indent=2
+            return self._tool_error_text_from_exception(
+                e, elapsed_ms=elapsed
             )
 
         except Exception as e:
@@ -691,9 +730,8 @@ class MCPService(BaseService):
                 exc_info=True,
                 extra=error_extra,
             )
-            return DataSerializer.serialize(
-                {"error": generic_error_code, "message": err_detail},
-                indent=2,
+            return self._tool_error_text_from_exception(
+                e, generic_error_code=generic_error_code
             )
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
@@ -1446,12 +1484,16 @@ class MCPService(BaseService):
                     content=[types.TextContent(type="text", text=result)],
                     is_error=is_error,
                 )
-            except Exception:
+            except Exception as e:
                 logger.error(
                     f"处理工具调用请求失败: {name}",
                     exc_info=True,
                 )
-                raise
+                text = self._tool_error_text_from_exception(e)
+                return types.CallToolResult(
+                    content=[types.TextContent(type="text", text=text)],
+                    is_error=_is_error_json(text),
+                )
 
         @self.sdk_server.list_prompts()
         async def handle_list_prompts() -> list[types.Prompt]:

@@ -65,3 +65,28 @@ class QueryExecutionError(DatabaseError):
         if sql:
             # 避免泄露敏感信息，只记录前100个字符
             self.details["sql"] = sql[:100] + "..." if len(sql) > 100 else sql
+
+
+class QueryTimeoutError(DatabaseError):
+    """SQL 查询执行超时"""
+
+    def __init__(
+        self,
+        source: str,
+        timeout: float,
+        sql: str | None = None,
+        **kwargs,
+    ):
+        super().__init__(
+            message=messages.MSG_QUERY_EXECUTION_TIMEOUT.format(
+                timeout=timeout,
+                source=source,
+            ),
+            source=source,
+            error_code="QUERY_TIMEOUT",
+            status_code=408,
+            **kwargs,
+        )
+        self.details["timeout_s"] = timeout
+        if sql:
+            self.details["sql"] = sql[:100] + "..." if len(sql) > 100 else sql

@@ -1,7 +1,7 @@
 """QueryExec MCP Provider测试模块"""
 
 import pytest
-from unittest.mock import MagicMock, AsyncMock, patch
+from unittest.mock import MagicMock, AsyncMock
 from uuid import uuid4
 
 from dm_mcp.domain.mcp.providers.query_exec import QueryExecMCPProvider
@@ -12,6 +12,22 @@ from dm_mcp.infra.persistence.datasource_context import DatasourceContext
 from dm_mcp.core.auth.auth_context import AuthContext
 from dm_mcp.infra.metrics.metrics_context import MetricsContext
 from dm_mcp.core.exceptions import MCPExecutionError
+
+# analyze_sql_risk 输出的 10 个字段（spec 4.3.7 的字段处理表与新增字段）
+RISK_REPORT_FIELDS = frozenset(
+    {
+        "risk_level",
+        "reason_code",
+        "reason",
+        "statement_type",
+        "is_select",
+        "has_for_update",
+        "function_calls",
+        "disallowed_calls",
+        "sequence_refs",
+        "diagnostics",
+    }
+)
 
 
 class TestQueryExecMCPProvider:
@@ -31,9 +47,9 @@ class TestQueryExecMCPProvider:
         return service
 
     @pytest.fixture
-    def provider(self, mock_datasource_service):
+    def provider(self, mock_datasource_service, sql_guard):
         """创建QueryExecMCPProvider实例"""
-        return QueryExecMCPProvider(mock_datasource_service)
+        return QueryExecMCPProvider(mock_datasource_service, sql_guard)
 
     @pytest.fixture
     def mock_mcp_context(self):
@@ -45,6 +61,20 @@ class TestQueryExecMCPProvider:
             datasource=DatasourceContext(datasource_id=datasource_id),
         )
         return ctx, datasource_id
+
+    def _mock_datasource(self, mock_datasource_service):
+        """让数据源服务返回可用的数据源与查询结果"""
+        mock_datasource = MagicMock()
+        mock_datasource.name = "test_db"
+        mock_datasource_service.get_datasource_by_id = AsyncMock(
+            return_value=mock_datasource
+        )
+        mock_datasource_service.execute_query = AsyncMock(
+            return_value={
+                "result": [{"ID": 1, "NAME": "test"}],
+                "summary": "1 row",
+            }
+        )
 
     def test_init(self, provider, mock_datasource_service, mock_pool_service):
         """测试初始化"""
@@ -101,7 +131,7 @@ class TestQueryExecMCPProvider:
         )
 
         with MCPContext.as_current(ctx):
-            result = await provider._exec(
+            await provider._exec(
                 sql="SELECT * FROM users WHERE ID = ?",
                 params=(1,),
                 max_rows=100,
@@ -124,214 +154,95 @@ class TestQueryExecMCPProvider:
         assert "exec_readonly_query" in tool_names
 
     @pytest.mark.asyncio
-    async def test_analyze_sql_risk_select(self, provider, mock_mcp_context):
-        """测试analyze_sql_risk - SELECT语句"""
-        ctx, datasource_id = mock_mcp_context
-
-        mock_datasource = MagicMock()
-        mock_datasource.name = "test_db"
-
-        with MCPContext.as_current(ctx):
-            with patch.object(provider, "datasource_service") as mock_ds_svc:
-                mock_ds_svc.get_datasource_by_id = AsyncMock(
-                    return_value=mock_datasource
-                )
-                with patch("dm_mcp.domain.mcp.sql_guard.SqlGuard") as MockGuard:
-                    mock_guard = MockGuard.return_value
-                    mock_report = MagicMock()
-                    mock_report.normalized_sql = "SELECT * FROM users"
-                    mock_report.statement_type = "SELECT"
-                    mock_report.is_select = True
-                    mock_report.has_for_update = False
-                    mock_report.has_lock_table = False
-                    mock_report.write_tokens = []
-                    mock_report.tx_tokens = []
-                    mock_report.calls = []
-                    mock_report.unknown_calls = []
-                    mock_report.risky_calls = []
-                    mock_report.risk_level.value = "ALLOW"
-                    mock_report.reason = "Safe query"
-                    mock_report.details = {}
-
-                    mock_guard.analyze.return_value = mock_report
-
-                    result = await provider.mcp.call_tool(
-                        "analyze_sql_risk", {"sql": "SELECT * FROM USERS"}
-                    )
-
-                    assert result["statement_type"] == "SELECT"
-                    assert result["is_select"] is True
-                    assert result["risk_level"] == "ALLOW"
-
-    @pytest.mark.asyncio
-    async def test_analyze_sql_risk_delete(self, provider, mock_mcp_context):
-        """测试analyze_sql_risk - DELETE语句"""
-        ctx, datasource_id = mock_mcp_context
-
-        mock_datasource = MagicMock()
-        mock_datasource.name = "test_db"
-
-        with MCPContext.as_current(ctx):
-            with patch.object(provider, "datasource_service") as mock_ds_svc:
-                mock_ds_svc.get_datasource_by_id = AsyncMock(
-                    return_value=mock_datasource
-                )
-                with patch("dm_mcp.domain.mcp.sql_guard.SqlGuard") as MockGuard:
-                    mock_guard = MockGuard.return_value
-                    mock_report = MagicMock()
-                    mock_report.normalized_sql = "DELETE FROM USERS"
-                    mock_report.statement_type = "DELETE"
-                    mock_report.is_select = False
-                    mock_report.has_for_update = False
-                    mock_report.has_lock_table = False
-                    mock_report.write_tokens = ["DELETE"]
-                    mock_report.tx_tokens = []
-                    mock_report.calls = []
-                    mock_report.unknown_calls = []
-                    mock_report.risky_calls = []
-                    mock_report.risk_level.value = "ALLOW"
-                    mock_report.reason = "Write operation"
-                    mock_report.details = {}
-
-                    mock_guard.analyze.return_value = mock_report
-
-                    result = await provider.mcp.call_tool(
-                        "analyze_sql_risk", {"sql": "DELETE FROM USERS WHERE ID = 1"}
-                    )
-
-                    assert result["statement_type"] == "DELETE"
-                    assert result["is_select"] is False
-
-    @pytest.mark.asyncio
-    async def test_analyze_sql_risk_with_mode(self, provider, mock_mcp_context):
-        """测试analyze_sql_risk带mode参数"""
-        ctx, datasource_id = mock_mcp_context
-
-        mock_datasource = MagicMock()
-        mock_datasource.name = "test_db"
-
-        with MCPContext.as_current(ctx):
-            with patch.object(provider, "datasource_service") as mock_ds_svc:
-                mock_ds_svc.get_datasource_by_id = AsyncMock(
-                    return_value=mock_datasource
-                )
-                with patch("dm_mcp.domain.mcp.sql_guard.SqlGuard") as MockGuard:
-                    mock_guard = MockGuard.return_value
-                    mock_guard.analyze = MagicMock()
-
-                    await provider.mcp.call_tool(
-                        "analyze_sql_risk", {"sql": "SELECT 1", "mode": "normal"}
-                    )
-
-                    mock_guard.analyze.assert_called_once_with(
-                        "SELECT 1", mode="normal"
-                    )
-
-    @pytest.mark.asyncio
-    async def test_exec_readonly_query_allowed(
-        self, provider, mock_mcp_context
+    async def test_exec_readonly_query_by_verdict(
+        self, provider, mock_mcp_context, mock_datasource_service
     ):
-        """测试exec_readonly_query - 允许执行"""
-        ctx, datasource_id = mock_mcp_context
+        """测试exec_readonly_query：守卫放行的执行，拒绝的抛 SQL_BLOCKED 且不触达数据源
 
-        mock_datasource = MagicMock()
-        mock_datasource.name = "test_db"
+        表驱动：拒绝组覆盖语法错误、多语句、行锁子句、名单外的函数调用与 CONVERT
+        首位上带引号的序列取值（这一位不产生列引用节点，文本层也看不到带引号
+        的写法，只能靠语法树报出来）；放行组覆盖简单查询与带连接排序的复杂查询
+        （原复杂 SQL 用例并入）。
+        """
+        complex_sql = """
+            SELECT u.ID, u.NAME, o.ORDER_ID
+            FROM users u
+            LEFT JOIN orders o ON u.ID = o.USER_ID
+            WHERE u.STATUS = 'active'
+            ORDER BY u.CREATED_AT DESC
+            LIMIT 100
+        """
+        allowed_cases = [
+            ("简单查询", "SELECT 1 FROM DUAL"),
+            ("带连接排序的复杂查询", complex_sql),
+        ]
+        # 编造的 zz_guard_probe 不在随包名单里（名单内容的权威来源见 spec 4.3.6）
+        denied_cases = [
+            ("非查询语句", "UPDATE USERS SET NAME = 'test'"),
+            ("多条语句", "SELECT 1 FROM DUAL; SELECT 2 FROM DUAL"),
+            ("行锁子句", "SELECT * FROM USERS FOR UPDATE"),
+            ("名单外函数调用", "SELECT zz_guard_probe(1) FROM DUAL"),
+            (
+                "CONVERT 首位带引号的序列取值",
+                "SELECT CONVERT(seq.\"NEXTVAL\", 'UTF8') FROM DUAL",
+            ),
+        ]
 
-        with MCPContext.as_current(ctx):
-            with patch.object(provider, "datasource_service") as mock_ds_svc:
-                mock_ds_svc.get_datasource_by_id = AsyncMock(
-                    return_value=mock_datasource
-                )
-                mock_ds_svc.execute_query = AsyncMock(
-                    return_value={"result": [{"ID": 1}], "summary": "1 row"}
-                )
+        for name, sql in allowed_cases:
+            ctx, _datasource_id = mock_mcp_context
+            self._mock_datasource(mock_datasource_service)
+            with MCPContext.as_current(ctx):
+                result = await provider.mcp.call_tool("exec_readonly_query", {"sql": sql})
+            assert result == {"columns": ["ID", "NAME"], "records": [[1, "test"]]}, name
+            mock_datasource_service.execute_query.assert_called_once(), name
 
-                result = await provider.mcp.call_tool(
-                    "exec_readonly_query", {"sql": "SELECT * FROM USERS"}
-                )
-
-                assert result == {"columns": ["ID"], "records": [[1]]}
+        for name, sql in denied_cases:
+            ctx, _datasource_id = mock_mcp_context
+            self._mock_datasource(mock_datasource_service)
+            with MCPContext.as_current(ctx):
+                with pytest.raises(MCPExecutionError) as exc_info:
+                    await provider.mcp.call_tool("exec_readonly_query", {"sql": sql})
+            assert exc_info.value.error_code == "SQL_BLOCKED", name
+            assert exc_info.value.message, name
+            # 被拒绝的 SQL 不触达数据源（checklist §4）
+            mock_datasource_service.execute_query.assert_not_called(), name
 
     @pytest.mark.asyncio
-    async def test_exec_readonly_query_blocked(self, provider, mock_mcp_context):
-        """测试exec_readonly_query - execute_query异常"""
-        ctx, datasource_id = mock_mcp_context
-
-        mock_datasource = MagicMock()
-        mock_datasource.name = "test_db"
-
-        with MCPContext.as_current(ctx):
-            with patch.object(provider, "datasource_service") as mock_ds_svc:
-                mock_ds_svc.get_datasource_by_id = AsyncMock(
-                    return_value=mock_datasource
-                )
-                mock_ds_svc.execute_query = AsyncMock(
-                    side_effect=Exception("readonly blocked")
-                )
-
-                with pytest.raises(Exception, match="readonly blocked"):
-                    await provider.mcp.call_tool(
-                        "exec_readonly_query",
-                        {"sql": "SELECT * FROM USERS LOCK IN SHARE MODE"},
-                    )
-
-    @pytest.mark.asyncio
-    async def test_exec_readonly_query_non_select(self, provider, mock_mcp_context):
-        """测试exec_readonly_query - 非SELECT被SqlGuard BLOCK"""
-        ctx, datasource_id = mock_mcp_context
-
-        mock_datasource = MagicMock()
-        mock_datasource.name = "test_db"
+    async def test_analyze_sql_risk_report_and_no_mode(
+        self, provider, mock_mcp_context, mock_datasource_service
+    ):
+        """测试analyze_sql_risk：输出 10 个字段、拒绝不抛异常、输入不再接受 mode"""
+        ctx, _datasource_id = mock_mcp_context
 
         with MCPContext.as_current(ctx):
-            with patch.object(provider, "datasource_service") as mock_ds_svc:
-                mock_ds_svc.get_datasource_by_id = AsyncMock(
-                    return_value=mock_datasource
-                )
+            # 放行的查询：输出恰好是新契约的 10 个字段
+            result = await provider.mcp.call_tool(
+                "analyze_sql_risk", {"sql": "SELECT 1 FROM DUAL"}
+            )
+            assert set(result.keys()) == RISK_REPORT_FIELDS
+            assert result["risk_level"] == "LOW"
+            assert result["reason_code"] == "OK"
+            assert result["statement_type"] == "SELECT"
+            assert result["is_select"] is True
 
-                with pytest.raises(MCPExecutionError):
-                    await provider.mcp.call_tool(
-                        "exec_readonly_query", {"sql": "UPDATE USERS SET NAME = 'test'"}
-                    )
+            # 拒绝的语句不抛异常，返回 BLOCK 与原因
+            blocked = await provider.mcp.call_tool(
+                "analyze_sql_risk", {"sql": "UPDATE USERS SET NAME = 'test'"}
+            )
+            assert set(blocked.keys()) == RISK_REPORT_FIELDS
+            assert blocked["risk_level"] == "BLOCK"
+            assert blocked["reason_code"] == "SYNTAX_ERROR"
+            assert blocked["reason"]
+
+            # mode 参数取消（spec 兼容性）：对 MCP 客户端可见的输入 schema 只有 sql
+            tools = {t.name: t for t in provider.mcp.list_tools()}
+            input_schema = tools["analyze_sql_risk"].inputSchema
+            assert set(input_schema["properties"].keys()) == {"sql"}
 
     def test_list_tools(self, provider):
         """测试列出所有工具"""
         tools = provider.list_tools()
         assert len(tools) >= 3  # 至少3个工具
-
-    @pytest.mark.asyncio
-    async def test_call_tool(self, provider, mock_mcp_context):
-        """测试通过call_tool调用工具"""
-        ctx, datasource_id = mock_mcp_context
-
-        mock_datasource = MagicMock()
-        mock_datasource.name = "test_db"
-
-        # 通过mcp router调用
-        with MCPContext.as_current(ctx):
-            with patch("dm_mcp.domain.mcp.sql_guard.SqlGuard") as MockGuard:
-                mock_guard = MockGuard.return_value
-                mock_report = MagicMock()
-                mock_report.normalized_sql = "SELECT 1"
-                mock_report.statement_type = "SELECT"
-                mock_report.is_select = True
-                mock_report.has_for_update = False
-                mock_report.has_lock_table = False
-                mock_report.write_tokens = []
-                mock_report.tx_tokens = []
-                mock_report.calls = []
-                mock_report.unknown_calls = []
-                mock_report.risky_calls = []
-                mock_report.risk_level.value = "ALLOW"
-                mock_report.reason = "Test"
-                mock_report.details = {}
-                mock_guard.analyze.return_value = mock_report
-
-                result = await provider.mcp.call_tool(
-                    "analyze_sql_risk", {"sql": "SELECT 1"}
-                )
-
-        assert "statement_type" in result
 
 
 class TestQueryExecMCPProviderEdgeCases:
@@ -344,16 +255,18 @@ class TestQueryExecMCPProviderEdgeCases:
 
     @pytest.fixture
     def mock_pool_service(self):
+        """创建Mock AsyncPoolService"""
         service = MagicMock(spec=AsyncPoolService)
         service.execute_query = AsyncMock()
         return service
 
     @pytest.mark.asyncio
     async def test_exec_query_datasource_not_found(
-        self, mock_datasource_service, mock_pool_service
+        self, mock_datasource_service, mock_pool_service,
+        sql_guard,
     ):
         """测试数据源不存在时的错误处理"""
-        provider = QueryExecMCPProvider(mock_datasource_service)
+        provider = QueryExecMCPProvider(mock_datasource_service, sql_guard)
 
         datasource_id = uuid4()
         ctx = MCPContext(
@@ -370,10 +283,11 @@ class TestQueryExecMCPProviderEdgeCases:
 
     @pytest.mark.asyncio
     async def test_exec_query_max_rows_default(
-        self, mock_datasource_service, mock_pool_service
+        self, mock_datasource_service, mock_pool_service,
+        sql_guard,
     ):
         """测试 exec_query 工具默认 max_rows"""
-        provider = QueryExecMCPProvider(mock_datasource_service)
+        provider = QueryExecMCPProvider(mock_datasource_service, sql_guard)
 
         datasource_id = uuid4()
         ctx = MCPContext(
@@ -394,58 +308,3 @@ class TestQueryExecMCPProviderEdgeCases:
 
         call_kwargs = mock_datasource_service.execute_query.call_args.kwargs
         assert call_kwargs["max_rows"] == 200  # 工具层面默认值
-
-    @pytest.mark.asyncio
-    async def test_analyze_sql_risk_with_complex_sql(
-        self, mock_datasource_service, mock_pool_service
-    ):
-        """测试复杂SQL分析"""
-        provider = QueryExecMCPProvider(mock_datasource_service)
-
-        datasource_id = uuid4()
-        ctx = MCPContext(
-            auth=AuthContext(user_id="test_user", auth_type="token"),
-            metrics=MetricsContext(),
-            datasource=DatasourceContext(datasource_id=datasource_id),
-        )
-
-        complex_sql = """
-            SELECT u.ID, u.NAME, o.ORDER_ID
-            FROM users u
-            LEFT JOIN orders o ON u.ID = o.USER_ID
-            WHERE u.STATUS = 'active'
-            ORDER BY u.CREATED_AT DESC
-            LIMIT 100
-        """
-
-        mock_datasource = MagicMock()
-        mock_datasource.name = "test_db"
-        mock_datasource_service.get_datasource_by_id = AsyncMock(
-            return_value=mock_datasource
-        )
-
-        with MCPContext.as_current(ctx):
-            with patch("dm_mcp.domain.mcp.sql_guard.SqlGuard") as MockGuard:
-                mock_guard = MockGuard.return_value
-                mock_report = MagicMock()
-                mock_report.normalized_sql = "SELECT..."
-                mock_report.statement_type = "SELECT"
-                mock_report.is_select = True
-                mock_report.has_for_update = False
-                mock_report.has_lock_table = False
-                mock_report.write_tokens = []
-                mock_report.tx_tokens = []
-                mock_report.calls = []
-                mock_report.unknown_calls = []
-                mock_report.risky_calls = []
-                mock_report.risk_level.value = "ALLOW"
-                mock_report.reason = "Safe"
-                mock_report.details = {}
-                mock_guard.analyze.return_value = mock_report
-
-                result = await provider.mcp.call_tool(
-                    "analyze_sql_risk", {"sql": complex_sql, "mode": "readonly"}
-                )
-
-                assert result["statement_type"] == "SELECT"
-                assert result["is_select"] is True

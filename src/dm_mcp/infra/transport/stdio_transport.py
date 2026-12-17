@@ -13,6 +13,7 @@ from typing import override
 
 import uvicorn
 from mcp.server.stdio import stdio_server
+from pydantic import SecretStr
 
 from dm_mcp.core.mcp.context import MCPContext
 from dm_mcp.infra.config.settings import Settings
@@ -69,6 +70,8 @@ class StdioTransport(BaseTransport):
         """
         logger.info("正在启动 MCP 服务器 (stdio 模式)")
 
+        http_task = None
+        http_server = None
         try:
             logger.info("正在创建 stdio_server 传输...")
 
@@ -92,9 +95,13 @@ class StdioTransport(BaseTransport):
                 self.server.settings.server.port,
             )
 
-            # 初始化服务器（启动服务，初始化数据库等）
-            await self.server.startup()
-            logger.info("服务器初始化完成")
+            # HTTP lifespan 独占服务初始化；stdio 等待完成，避免重复订阅事件。
+            while not http_server.started:
+                if http_task.done():
+                    http_task.result()
+                    raise RuntimeError("HTTP Web API 未能启动")
+                await asyncio.sleep(0.05)
+            logger.info("HTTP Web API 与 MCP 服务初始化完成")
 
             async with stdio_server() as streams:
                 read_stream, write_stream = streams
@@ -106,9 +113,24 @@ class StdioTransport(BaseTransport):
                 init_options = skd_server.create_initialization_options()
                 logger.info("初始化选项已创建")
 
+                # 从本地配置读取 Token，验证有效性后用于默认数据源授权。
+                token_setting = getattr(self.server.settings.server, "stdio_token", None)
+                token_value = (
+                    token_setting.get_secret_value()
+                    if isinstance(token_setting, SecretStr)
+                    else ""
+                )
+                token_config = None
+                if token_value:
+                    token_config = await self.server.context.token_service.validate_token(
+                        token_value
+                    )
+
                 # 构建 stdio 模式的请求上下文
                 ctx = await MCPContext.build_for_stdio(
-                    self.server.settings, self.server.context.datasource_service
+                    self.server.settings,
+                    self.server.context.datasource_service,
+                    token_config=token_config,
                 )
 
                 # 运行服务器（在请求上下文中）
@@ -125,9 +147,10 @@ class StdioTransport(BaseTransport):
             logger.error(f"stdio 服务器启动失败: {e}", exc_info=True)
             raise
         finally:
-            # 确保服务器正确关闭
-            try:
-                await self.server.shutdown()
-                logger.info("服务器关闭完成")
-            except Exception as shutdown_error:
-                logger.error(f"服务器关闭时发生错误: {shutdown_error}", exc_info=True)
+            # 只关闭 HTTP 服务，由其 lifespan 执行一次服务 shutdown。
+            if http_server is not None and http_task is not None:
+                http_server.should_exit = True
+                try:
+                    await http_task
+                except Exception as shutdown_error:
+                    logger.error(f"HTTP Web API 关闭失败: {shutdown_error}", exc_info=True)

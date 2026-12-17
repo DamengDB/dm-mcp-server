@@ -499,7 +499,7 @@ wheels = [
 
 [[package]]
 name = "dm-mcp-server"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiosqlite" },
@@ -509,6 +509,7 @@ dependencies = [
     { name = "authlib" },
     { name = "cryptography" },
     { name = "dmasync" },
+    { name = "dmparser" },
     { name = "dmpython" },
     { name = "dmsqlalchemy" },
     { name = "docstring-parser" },
@@ -575,6 +576,7 @@ requires-dist = [
     { name = "cchardet", marker = "extra == 'performance'", specifier = ">=2.1.0" },
     { name = "cryptography", specifier = ">=41.0.0" },
     { name = "dmasync", specifier = ">=1.0.0" },
+    { name = "dmparser", specifier = "==0.1.0" },
     { name = "dmpython", specifier = ">=2.5.30" },
     { name = "dmsqlalchemy", specifier = ">=2.0.11" },
     { name = "docstring-parser", specifier = ">=0.15.0" },
@@ -628,6 +630,15 @@ dependencies = [
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/24/72/fc11c9e63e882d9c6cd40968f7af53258300ba4a5e46e3f578b03f6c1005/dmasync-1.0.0-py3-none-any.whl", hash = "sha256:d0cd63700cdf55a3029d9e693fe207b88a1dcd553231f29cf6ec9676d62e9897", size = 12322, upload-time = "2025-12-30T03:04:24.619Z" },
+]
+
+[[package]]
+name = "dmparser"
+version = "0.1.0"
+source = { registry = "vendor/wheels" }
+wheels = [
+    { path = "dmparser-0.1.0-py3-none-manylinux_2_14_x86_64.whl" },
+    { path = "dmparser-0.1.0-py3-none-win_amd64.whl" },
 ]
 
 [[package]]

@@ -10,7 +10,7 @@ from starlette.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
 
 from dm_mcp.common import messages
-from dm_mcp.core.exceptions import AuthorizationError
+from dm_mcp.core.exceptions import AuthorizationError, DmMCPError
 from dm_mcp.core.mcp.context import MCPContext
 from dm_mcp.domain.datasource.services.datasource import DataSourceService
 from dm_mcp.infra.config import Settings
@@ -96,10 +96,20 @@ class MCPController(object):
                 {"error": e.error_code, "message": e.message}, status_code=e.status_code
             )
             await response(scope, receive, send)
+        except DmMCPError as e:
+            logger.warning(
+                f"MCP 请求业务错误: {path}, 错误码: {e.error_code}, 消息: {e.message}"
+            )
+            response = JSONResponse(
+                {"error": e.error_code, "message": e.message},
+                status_code=e.status_code,
+            )
+            await response(scope, receive, send)
         except Exception as e:
             logger.error(f"MCP 请求处理失败: {path}, 错误: {str(e)}", exc_info=True)
+            detail = str(e).strip() or messages.MSG_INTERNAL_SERVER_ERROR
             response = JSONResponse(
-                {"error": "INTERNAL_ERROR", "message": messages.MSG_INTERNAL_SERVER_ERROR},
+                {"error": "INTERNAL_ERROR", "message": detail},
                 status_code=500,
             )
             await response(scope, receive, send)

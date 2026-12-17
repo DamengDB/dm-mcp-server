@@ -326,6 +326,7 @@ class TestMCPContextBuildForStdio:
         mock_datasource_service = AsyncMock()
         mock_datasource = MagicMock()
         mock_datasource.id = uuid.uuid4()
+        mock_datasource.owner_id = None
         mock_datasource_service.get_datasource = AsyncMock(return_value=mock_datasource)
         mock_datasource_service.get_default_datasource = AsyncMock(
             return_value="db_default"
@@ -340,6 +341,43 @@ class TestMCPContextBuildForStdio:
 
         # 验证调用了正确的方法
         mock_datasource_service.get_default_datasource.assert_called_once()
+
+    # stdio 默认数据源须按显式身份授权，不能匿名访问私有数据源。
+    async def test_build_for_stdio_token_can_access_granted_private_source(self):
+        settings = MagicMock()
+        ds = MagicMock(id=uuid.uuid4(), owner_id="owner")
+        service = AsyncMock()
+        service.get_default_datasource.return_value = "private"
+        service.get_datasource.return_value = ds
+        token = MagicMock(user_id="agent", token="secret", datasource_ids=[str(ds.id)])
+
+        ctx = await MCPContext.build_for_stdio(settings, service, token)
+
+        assert ctx.auth.auth_type == "token"
+        assert ctx.auth.user_id == "agent"
+        assert ctx.datasource.datasource_id == ds.id
+        service.get_datasource.assert_awaited_once_with("private", skip_authz=True)
+
+    async def test_build_for_stdio_rejects_private_source_without_token(self):
+        from dm_mcp.core.exceptions.auth_errors import AuthorizationError
+
+        service = AsyncMock()
+        service.get_default_datasource.return_value = "private"
+        service.get_datasource.return_value = MagicMock(id=uuid.uuid4(), owner_id="owner")
+
+        with pytest.raises(AuthorizationError, match="SERVER__STDIO_TOKEN"):
+            await MCPContext.build_for_stdio(MagicMock(), service)
+
+    async def test_build_for_stdio_rejects_ungranted_token(self):
+        from dm_mcp.core.exceptions.auth_errors import AuthorizationError
+
+        service = AsyncMock()
+        service.get_default_datasource.return_value = "private"
+        service.get_datasource.return_value = MagicMock(id=uuid.uuid4(), owner_id="owner")
+        token = MagicMock(user_id="agent", token="secret", datasource_ids=[])
+
+        with pytest.raises(AuthorizationError, match="Token"):
+            await MCPContext.build_for_stdio(MagicMock(), service, token)
 
     async def test_build_for_stdio_datasource_not_found(self):
         """测试数据源未找到时使用默认 UUID"""

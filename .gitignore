@@ -37,3 +37,7 @@ coverage.xml
 
 # pytest/mock 误写路径时可能生成的垃圾目录
 /MagicMock/
+
+# Agent SOP 行为记忆（本地，不入库）
+/.sop/
+/AGENTS.md

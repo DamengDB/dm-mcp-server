@@ -11,7 +11,7 @@ class TestServerConfig:
         """测试默认值"""
         config = ServerConfig()
         assert config.name == "dameng-mcp-server"
-        assert config.version == "0.2.0"
+        assert config.version == "0.3.0"
         assert config.host == "localhost"
         assert config.port == 18081
         assert config.transport == "stdio"

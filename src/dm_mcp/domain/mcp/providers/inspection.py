@@ -10,14 +10,18 @@ from dm_mcp.domain.datasource.services.pool import AsyncPoolService, _validate_i
 from dm_mcp.domain.mcp.mappers import inspection_mapper as _mapper
 from dm_mcp.domain.mcp.providers.base import BaseDataSourceMCPProvider
 from dm_mcp.domain.mcp.providers.sql import inspection_sql as _sql
+from dm_mcp.domain.mcp.sql_guard import RiskLevel, SqlGuard
 
 logger = logging.getLogger(__name__)
 
 
 class InspectionMCPProvider(BaseDataSourceMCPProvider):
-    """数据库巡检工具 Provider。"""
+    """数据库巡检工具 Provider。
 
-    _EXPLAIN_ALLOWED_PREFIXES = ("SELECT", "WITH")
+    只读判定用的守卫由装配点构造并注入：执行计划工具与查询类工具共用同一个
+    实例，判定规则相同（spec 4.3.8）。
+    """
+
     _EXPLAIN_SESSION_PARAMETER_CACHE_TTL_SEC = 300.0
     _explain_session_parameter_cache: dict[
         int, tuple[float, list[dict[str, Any]]]
@@ -26,8 +30,10 @@ class InspectionMCPProvider(BaseDataSourceMCPProvider):
     def __init__(
         self,
         datasource_service: DataSourceService,
+        sql_guard: SqlGuard,
     ) -> None:
         super().__init__(datasource_service)
+        self.sql_guard = sql_guard
         self._register_routes()
 
     def _register_routes(self) -> None:
@@ -50,7 +56,10 @@ class InspectionMCPProvider(BaseDataSourceMCPProvider):
               memory_kb、disk_kb、n_enter、hash_used_cells、hash_conflict、dhash3_used_cells、
               dhash3_conflict、hash_same_value）；相关算子附带 ini（V$PARAMETER 参数名 -> value）
 
-            仅支持 SELECT；允许 /*+ Hint */、块注释与 -- 行注释；禁止分号（多语句）。
+            仅放行单条只读查询，判定规则与 exec_readonly_query 相同：非查询语句、
+            多语句、行锁子句、SELECT INTO、序列取值、名单外函数调用等一律拒绝，
+            返回错误码 EXPLAIN_REJECTED，不执行 SQL。允许 /*+ Hint */、块注释与
+            -- 行注释。
             """
             return await self._tool_get_sql_explain_plan(sql=sql, schema=schema)
 
@@ -267,34 +276,6 @@ class InspectionMCPProvider(BaseDataSourceMCPProvider):
     # ============================================================
 
     @staticmethod
-    def _validate_explain_sql(sql: str) -> None:
-        """EXPLAIN 入参校验：禁止多语句；允许优化器 Hint 与普通 SQL 注释。"""
-        if ";" in sql:
-            raise MCPExecutionError(
-                "EXPLAIN_REJECTED", "SQL 包含分号（不允许多语句）"
-            )
-        if len(sql) > 10000:
-            raise MCPExecutionError(
-                "EXPLAIN_REJECTED", "SQL 长度超过限制（最大 10000 字符）"
-            )
-        i = 0
-        n = len(sql)
-        while i < n:
-            if i + 1 < n and sql[i : i + 2] == "/*":
-                end = sql.find("*/", i + 2)
-                if end < 0:
-                    raise MCPExecutionError(
-                        "EXPLAIN_REJECTED", "SQL 包含未闭合的块注释（/* ... */）"
-                    )
-                i = end + 2
-                continue
-            if i + 1 < n and sql[i : i + 2] == "--":
-                nl = sql.find("\n", i + 2)
-                i = nl + 1 if nl >= 0 else n
-                continue
-            i += 1
-
-    @staticmethod
     def _explain_row_to_dict(cur: Any, row: tuple[Any, ...]) -> dict[str, Any]:
         return dict(zip([d[0] for d in cur.raw.description], row))
 
@@ -465,12 +446,11 @@ class InspectionMCPProvider(BaseDataSourceMCPProvider):
         self, sql: str, schema: str | None = None
     ) -> dict[str, Any]:
         """返回 SQL 执行计划或优化建议。"""
-        self._validate_explain_sql(sql)
-        stripped = sql.strip()
-        if not stripped.upper().startswith(self._EXPLAIN_ALLOWED_PREFIXES):
-            raise MCPExecutionError(
-                "EXPLAIN_REJECTED", "EXPLAIN FOR 仅支持 SELECT 语句"
-            )
+        # 采集前经守卫判定（spec 4.3.8：判定规则与 exec_readonly_query 完全相同），
+        # 拒绝时不触达数据库；旧的前缀/长度/注释/分号校验已由守卫的语法树判定取代
+        report = self.sql_guard.analyze(sql)
+        if report.risk_level is RiskLevel.BLOCK:
+            raise MCPExecutionError("EXPLAIN_REJECTED", report.reason)
 
         schema_for_exec: str | None = None
         if isinstance(schema, str) and schema.strip():
@@ -537,8 +517,8 @@ class InspectionMCPProvider(BaseDataSourceMCPProvider):
     async def _tool_get_session_context(
         self, session_id: int, delta_seconds: int = 0
     ) -> dict[str, Any]:
-        # 5.1-5.3 并行执行
-        session_rows, (events_curr, events_prev, _mode), history_rows = await asyncio.gather(
+        # 5.1-5.2 并行执行
+        session_rows, (events_curr, events_prev, _mode) = await asyncio.gather(
             self._exec(
                 sql=_sql.get_session_context_info(), params=[session_id], max_rows=1
             ),
@@ -548,11 +528,12 @@ class InspectionMCPProvider(BaseDataSourceMCPProvider):
                 delta_seconds=delta_seconds,
                 max_rows=2000,
             ),
-            self._exec(
-                sql=_sql.get_session_wait_history(),
-                params=[session_id],
-                max_rows=2000,
-            ),
+        )
+        # 在 delta 采样结束后读取历史，覆盖完整采样窗口内的新等待。
+        history_rows = await self._exec(
+            sql=_sql.get_session_wait_history(),
+            params=[session_id],
+            max_rows=2000,
         )
         session_row = session_rows[0] if session_rows else None
         wait_events, mode = _mapper.map_session_wait_events(

@@ -30,35 +30,72 @@ WHERE T.NAME = ?
 """
 
 
-def gather_table_stats() -> str:
-    """收集表最新统计信息。"""
+def get_table_basic_info() -> str:
+    """从达梦数据字典查询表级统计信息。"""
     return """
-CALL DBMS_STATS.GATHER_TABLE_STATS(?, ?, NULL, 100, TRUE);
+SELECT
+    S.NAME AS OWNER,
+    T.NAME AS TABLE_NAME,
+    (
+        SELECT VT.NAME
+        FROM SYS.SYSOBJECTS I
+        JOIN SYS.SYSINDEXES SI ON SI.ID = I.ID
+        JOIN V$TABLESPACE VT ON VT.ID = SI.GROUPID
+        WHERE I.PID = T.ID
+          AND I.SUBTYPE$ = 'INDEX'
+          AND ROWNUM = 1
+    ) AS TABLESPACE_NAME,
+    ST.T_TOTAL AS NUM_ROWS,
+    TABLE_USED_SPACE(S.NAME, T.NAME) AS BLOCKS,
+    CAST(NULL AS BIGINT) AS EMPTY_BLOCKS,
+    CAST(NULL AS BIGINT) AS AVG_SPACE,
+    CAST(NULL AS BIGINT) AS CHAIN_CNT,
+    ST.COL_AVG_LEN AS AVG_ROW_LEN,
+    CASE
+        WHEN ST.N_SAMPLE > 0 THEN ST.N_SAMPLE
+        ELSE ST.T_TOTAL
+    END AS SAMPLE_SIZE,
+    CASE
+        WHEN BITAND(T.INFO3, POWER(2, 22)) > 0 THEN 'ENABLED'
+        ELSE 'DISABLED'
+    END AS ROW_MOVEMENT,
+    CASE
+        WHEN EXISTS (
+            SELECT 1
+            FROM SYS.SYSHPARTTABLEINFO P
+            WHERE P.BASE_TABLE_ID = T.ID
+        ) THEN 'YES'
+        ELSE 'NO'
+    END AS PARTITIONED,
+    CASE
+        WHEN ST.LAST_GATHERED IS NOT NULL THEN 'YES'
+        ELSE 'NO'
+    END AS GLOBAL_STATS,
+    'NO' AS USER_STATS,
+    TO_CHAR(ST.LAST_GATHERED, 'YYYY-MM-DD') AS LAST_ANALYZED
+FROM SYS.SYSOBJECTS T
+JOIN SYS.SYSOBJECTS S ON T.SCHID = S.ID
+LEFT JOIN SYS.SYSSTATS ST
+    ON ST.ID = T.ID AND ST.COLID = -1 AND ST.T_FLAG = 'T'
+WHERE S.NAME = ?
+  AND T.NAME = ?
+  AND T.TYPE$ = 'SCHOBJ'
+  AND T.SUBTYPE$ = 'UTAB'
 """
 
 
-def get_table_basic_info() -> str:
-    """从 DBA_TABLES 查询表统计信息。"""
+def list_table_owners_by_name() -> str:
+    """按表名查找其所属 schema（用于参数纠错提示）。"""
     return """
 SELECT
-    OWNER,
-    TABLE_NAME,
-    TABLESPACE_NAME,
-    NUM_ROWS,
-    BLOCKS,
-    EMPTY_BLOCKS,
-    AVG_SPACE,
-    CHAIN_CNT,
-    AVG_ROW_LEN,
-    SAMPLE_SIZE,
-    ROW_MOVEMENT,
-    PARTITIONED,
-    GLOBAL_STATS,
-    USER_STATS,
-    TO_CHAR(LAST_ANALYZED, 'YYYY-MM-DD') AS LAST_ANALYZED
-FROM DBA_TABLES
-WHERE OWNER = ?
-  AND TABLE_NAME = ?
+    S.NAME AS OWNER,
+    T.NAME AS TABLE_NAME
+FROM SYS.SYSOBJECTS T
+JOIN SYS.SYSOBJECTS S ON T.SCHID = S.ID
+WHERE T.NAME = ?
+  AND T.TYPE$ = 'SCHOBJ'
+  AND T.SUBTYPE$ = 'UTAB'
+ORDER BY S.NAME
 """
 
 

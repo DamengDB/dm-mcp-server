@@ -56,7 +56,7 @@ class DataMCPProvider(BaseDataSourceMCPProvider):
             table_name: Annotated[str, Field(description="表名")],
         ):
             """
-            返回表的统计信息（行数、块数、平均行长、是否分区等）；调用前自动 GATHER_TABLE_STATS。
+            返回表的统计信息（行数、块数、平均行长、是否分区等）；从 SYS.SYSSTATS 等数据字典读取已有统计。
             优化器统计、执行计划分析、表规模评估。
             """
             return await self._tool_get_table_basic_info(
@@ -100,20 +100,31 @@ class DataMCPProvider(BaseDataSourceMCPProvider):
         table_name: str,
     ) -> dict[str, Any]:
         """获取指定表的基础统计信息与存储信息"""
-        # 先收集统计信息
-        await self._exec(
-            sql=_sql.gather_table_stats(),
-            params=[schema_name, table_name],
-            max_rows=1,
-        )
-
-        # 再查询最新统计信息
         rows = await self._exec(
             sql=_sql.get_table_basic_info(),
             params=[schema_name, table_name],
             max_rows=1,
         )
-        return _mapper.table_basic_info(schema_name, table_name, rows)
+        if rows:
+            return _mapper.table_basic_info(schema_name, table_name, rows)
+
+        owners = await self._exec(
+            sql=_sql.list_table_owners_by_name(),
+            params=[table_name],
+            max_rows=20,
+        )
+        if owners:
+            owner_list = ", ".join(
+                sorted({str(row.get("OWNER") or row.get("owner")) for row in owners})
+            )
+            raise MCPExecutionError(
+                "TABLE_NOT_IN_SCHEMA",
+                f"表 {table_name} 不在 schema {schema_name} 下，实际位于: {owner_list}",
+            )
+        raise MCPExecutionError(
+            "TABLE_NOT_FOUND",
+            f"未找到表 {schema_name}.{table_name}",
+        )
 
     async def _tool_analyze_columns(
         self,

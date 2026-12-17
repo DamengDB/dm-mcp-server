@@ -28,6 +28,8 @@ class AuthContext(BaseModel):
     login_time: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     last_activity: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     token: str | None = Field(None, description="使用的 Token")
+    # 已验证 Token 的授权数据源，用于 stdio 后续查询的权限检查。
+    datasource_ids: list[str] = Field(default_factory=list)
     auth_type: Literal["oauth", "token", "basic_auth", "anonymous"] = Field(
         default="anonymous", description="认证类型"
     )

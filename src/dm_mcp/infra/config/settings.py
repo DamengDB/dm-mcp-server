@@ -16,6 +16,7 @@ from .database_config import DatabaseConfig
 from .logging_config import LoggingConfig
 from .metrics_config import MetricsConfig
 from .server_config import ServerConfig
+from .sql_guard_config import SqlGuardConfig
 
 
 class Settings(BaseSettings):
@@ -26,6 +27,7 @@ class Settings(BaseSettings):
     database: DatabaseConfig = Field(default=DatabaseConfig())
     metrics: MetricsConfig = Field(default=MetricsConfig())
     logging: LoggingConfig = Field(default=LoggingConfig())
+    sql_guard: SqlGuardConfig = Field(default=SqlGuardConfig())
 
     @field_validator("app_secret")
     @classmethod

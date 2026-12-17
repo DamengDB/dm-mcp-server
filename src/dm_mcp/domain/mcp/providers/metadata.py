@@ -12,7 +12,7 @@ Metadata Provider
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal, Mapping
+from typing import Annotated, Any, Literal
 
 from pydantic import Field
 from dm_mcp.common import messages
@@ -493,11 +493,64 @@ class MetadataMCPProvider(BaseDataSourceMCPProvider):
         object_type: ObjectType | None,
         include_comments: bool,
     ) -> dict[str, Any]:
-        source = await self._get_current_datasource_name()
         schema = self._normalize_schema(schema)
         object_type = object_type.upper() if object_type else None  # type: ignore[assignment]
-        token = self._get_current_token()
 
+        # schema 为空时使用全库 SQL，保留 schema 名称并逐项应用可见性策略。
+        if schema is None:
+            policy = (
+                await self._db_config_service.get_metadata_policy(
+                    self.context.datasource.datasource_id
+                )
+                if self._db_config_service is not None
+                else None
+            )
+
+            def visible(items: list[TableEntity], kind: str) -> list[dict[str, Any]]:
+                result = []
+                for item in items:
+                    if not self._is_schema_visible(policy, item.schema_name):
+                        continue
+                    rule = None
+                    if policy is not None:
+                        rules = (
+                            policy.ds_table_rules if kind == "TABLE"
+                            else policy.ds_view_rules
+                        )
+                        rule = rules.get((item.schema_name, item.table_name))
+                        inherited = rule or policy.ds_schema_rules.get(item.schema_name)
+                        if not self._db_config_service.is_visible(inherited):
+                            continue
+                    row = {"SCHEMA_NAME": item.schema_name, f"{kind}_NAME": item.table_name}
+                    if include_comments:
+                        row["COMMENT"] = (
+                            self._db_config_service.get_comment(
+                                item.comment,
+                                rule,
+                                policy.global_table_comments.get(
+                                    (item.schema_name, item.table_name)
+                                ),
+                            )
+                            if policy is not None else item.comment
+                        )
+                    result.append(row)
+                return result
+
+            tables = [] if object_type == "VIEW" else visible(
+                await self._query_tables(None, include_comments, None), "TABLE"
+            )
+            views = [] if object_type == "TABLE" else visible(
+                await self._query_views(None, include_comments, None), "VIEW"
+            )
+            return {
+                "schema": None,
+                "object_type": object_type,
+                "tables": tables,
+                "views": views,
+            }
+
+        source = await self._get_current_datasource_name()
+        token = self._get_current_token()
         if object_type == "TABLE":
             items = await self._db_metadata_service.list_tables(
                 source, schema, token=token
@@ -700,7 +753,7 @@ class MetadataMCPProvider(BaseDataSourceMCPProvider):
         self,
         schema: str | None,
         include_comments: bool,
-        limit: int,
+        limit: int | None,
     ) -> list[TableEntity]:
         # bug 131935 ：include_comments=True 时关联 SYSTABLECOMMENTS，使 get_db_objects_list 返回 COMMENT
         sql, params = _sql.list_tables(include_comments=include_comments, schema=schema)
@@ -739,7 +792,7 @@ class MetadataMCPProvider(BaseDataSourceMCPProvider):
         self,
         schema: str | None,
         include_comments: bool,
-        limit: int,
+        limit: int | None,
     ) -> list[TableEntity]:
         # bug 131935 ：include_comments=True 时关联 SYSTABLECOMMENTS，使 get_db_objects_list 返回 COMMENT
         sql, params = _sql.list_views(include_comments=include_comments, schema=schema)

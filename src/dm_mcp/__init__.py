@@ -8,6 +8,6 @@
 - 企业级安全和监控
 """
 
-__version__ = "1.0.0"
+__version__ = "0.3.0"
 __author__ = "DM MCP Team"
 __description__ = "达梦数据库 MCP 服务"

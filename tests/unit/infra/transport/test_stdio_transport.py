@@ -1,6 +1,7 @@
 """StdioTransport 标准输入输出传输测试"""
 
 import pytest
+from pydantic import SecretStr
 from unittest.mock import MagicMock, patch, AsyncMock
 from dm_mcp.infra.transport.stdio_transport import StdioTransport
 
@@ -147,6 +148,28 @@ class TestStdioTransportStart:
         mock_cm.__aexit__ = AsyncMock(return_value=None)
         return mock_cm
 
+    # stdio 从配置取 Token 并在构建上下文前验证。
+    @pytest.mark.asyncio
+    async def test_start_validates_configured_stdio_token(self, mock_settings_attrs):
+        server = self._create_mock_server_complete()
+        server.settings.server.stdio_token = SecretStr("configured-token")
+        token_config = MagicMock()
+        server.context.token_service.validate_token = AsyncMock(return_value=token_config)
+        transport = StdioTransport(mock_settings_attrs, MagicMock(return_value=server))
+
+        with (
+            patch("dm_mcp.infra.transport.stdio_transport.stdio_server", return_value=self._create_mock_streams()),
+            patch("dm_mcp.infra.transport.stdio_transport.MCPContext") as mcp_context,
+            patch("dm_mcp.infra.transport.stdio_transport.uvicorn") as uvicorn_mock,
+        ):
+            mcp_context.build_for_stdio = AsyncMock(return_value=MagicMock())
+            uvicorn_mock.Server.return_value.serve = AsyncMock()
+
+            await transport._start()
+
+        server.context.token_service.validate_token.assert_awaited_once_with("configured-token")
+        assert mcp_context.build_for_stdio.await_args.kwargs["token_config"] is token_config
+
     @pytest.mark.asyncio
     async def test_start_normal_flow(self, mock_settings, mock_settings_attrs):
         """测试正常启动流程"""
@@ -174,7 +197,9 @@ class TestStdioTransportStart:
 
             await transport._start()
 
-            mock_server.startup.assert_called_once()
+            # 服务生命周期只由 ASGI lifespan 管理。
+            mock_server.startup.assert_not_called()
+            mock_server.shutdown.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_start_creates_asgi_app(self, mock_settings_attrs):

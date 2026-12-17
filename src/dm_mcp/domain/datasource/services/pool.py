@@ -29,6 +29,7 @@ def _validate_identifier(name: str) -> None:
 from collections.abc import Awaitable, Callable
 
 from dm_mcp.common import messages
+from dm_mcp.domain.datasource.dm_error_mapper import map_dm_driver_error, translate_dm_driver_error
 from dm_mcp.infra.persistence import DataSourceModel
 from dm_mcp.core.events import EventSubscription
 from dm_mcp.core.service import ServiceFactory, ServiceMetadata
@@ -256,8 +257,8 @@ class AsyncPoolService(BaseService):
             raise ValueError(
                 messages.MSG_DATASOURCE_CONNECTION_TIMEOUT.format(name=ds.name)
             ) from None
-        except Exception:
-            raise
+        except Exception as e:
+            raise translate_dm_driver_error(e, source=ds.name) from e
 
         logger.info(
             f"单实例数据源 [{ds.name}] 连接池已创建："
@@ -404,31 +405,34 @@ class AsyncPoolService(BaseService):
                 self._pool_execute_locks[pid] = asyncio.Lock()
             lock = self._pool_execute_locks[pid]
         async with lock:
-            async with pool.acquire() as conn:
-                cur = await conn.cursor()
-                try:
-                    if schema:
-                        _validate_identifier(schema)
-                        await cur.execute(f"SET SCHEMA {schema}")
-
-                    if params:
-                        await cur.execute(sql, params)
-                    else:
-                        await cur.execute(sql)
-
-                    description = getattr(cur, "description", None)
-                    if description:
-                        rows = await cur.fetchall()
-                        rows = self._normalize_rows_to_dicts(rows, description)
-                    else:
-                        rows = []
-
-                    return self.convert_bytes_for_json(rows)
-                finally:
+            try:
+                async with pool.acquire() as conn:
+                    cur = await conn.cursor()
                     try:
-                        cur.close()
-                    except Exception:
-                        pass
+                        if schema:
+                            _validate_identifier(schema)
+                            await cur.execute(f"SET SCHEMA {schema}")
+
+                        if params:
+                            await cur.execute(sql, params)
+                        else:
+                            await cur.execute(sql)
+
+                        description = getattr(cur, "description", None)
+                        if description:
+                            rows = await cur.fetchall()
+                            rows = self._normalize_rows_to_dicts(rows, description)
+                        else:
+                            rows = []
+
+                        return self.convert_bytes_for_json(rows)
+                    finally:
+                        try:
+                            cur.close()
+                        except Exception:
+                            pass
+            except Exception as e:
+                raise translate_dm_driver_error(e, sql=sql) from e
 
     async def run_in_session(
         self,
@@ -467,7 +471,9 @@ class AsyncPoolService(BaseService):
             return {"success": success, "message": "连接测试成功"}
         except Exception as e:
             logger.error(f"连接测试失败: {ds.name}, err={e}")
-            return {"success": False, "message": f"连接测试失败: {str(e)}"}
+            mapped = map_dm_driver_error(e, source=ds.name)
+            message = mapped.message if mapped is not None else str(e)
+            return {"success": False, "message": message}
 
     def _normalize_rows_to_dicts(
         self, rows: list[Any], description: Any | None

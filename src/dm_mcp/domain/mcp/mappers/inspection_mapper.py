@@ -21,17 +21,21 @@ def compact_table(
     return result
 
 
-def clean_nulls(obj: Any) -> Any:
-    """递归剔除 dict 中值为 None / 0 / '' 的字段。"""
+def clean_nulls(obj: Any, *, drop_zero: bool = True) -> Any:
+    """递归剔除 dict 中的空值，可选择是否剔除数值 0。"""
     if isinstance(obj, dict):
         cleaned: dict[str, Any] = {}
         for k, v in obj.items():
-            if v is None or v == "" or (isinstance(v, (int, float)) and v == 0):
+            if (
+                v is None
+                or v == ""
+                or (drop_zero and isinstance(v, (int, float)) and v == 0)
+            ):
                 continue
-            cleaned[k] = clean_nulls(v)
+            cleaned[k] = clean_nulls(v, drop_zero=drop_zero)
         return cleaned
     if isinstance(obj, list):
-        return [clean_nulls(item) for item in obj]
+        return [clean_nulls(item, drop_zero=drop_zero) for item in obj]
     return obj
 
 
@@ -94,6 +98,15 @@ def iso_time(value: Any) -> str | None:
         # 已经是字符串则直接返回
         return value
     return str(value)
+
+
+def first_value(row: dict, *keys: str) -> Any:
+    """按优先级返回首个非 None 字段值，并保留 0、False 等有效值。"""
+    for key in keys:
+        value = row.get(key)
+        if value is not None:
+            return value
+    return None
 
 
 def compute_delta(
@@ -672,39 +685,45 @@ def map_session_context(
     if not session_row:
         return {}
 
-    # 会话基本信息
+    # 优先读取 SQL 的公开别名，兼容旧字段名并保留数值 0。
     session = {
-        "sess_id": session_row.get("session_id") or session_row.get("SESS_ID"),
-        "state": session_row.get("state") or session_row.get("STATE"),
-        "user_name": session_row.get("user_name") or session_row.get("USER_NAME"),
-        "clnt_ip": session_row.get("client_ip") or session_row.get("CLNT_IP"),
-        "create_time": iso_time(
-            session_row.get("create_time") or session_row.get("CREATE_TIME")
+        "sess_id": first_value(session_row, "SESSION_ID", "session_id", "SESS_ID"),
+        "state": first_value(session_row, "STATE", "state"),
+        "user_name": first_value(session_row, "USER_NAME", "user_name"),
+        "clnt_ip": first_value(session_row, "CLIENT_IP", "client_ip", "CLNT_IP"),
+        "create_time": iso_time(first_value(session_row, "CREATE_TIME", "create_time")),
+        "auto_commit": first_value(
+            session_row, "AUTO_COMMIT", "auto_commit", "AUTO_CMT"
         ),
-        "auto_commit": session_row.get("auto_commit") or session_row.get("AUTO_CMT"),
     }
 
     # 事务信息
     transaction = {
-        "trx_id": session_row.get("trx_id") or session_row.get("TRX_ID"),
-        "status": session_row.get("trx_status") or session_row.get("STATUS"),
-        "lock_cnt": session_row.get("lock_count") or session_row.get("LOCK_CNT"),
-        "n_undo_pages": session_row.get("n_undo_pages") or session_row.get("N_PAGES"),
+        "trx_id": first_value(session_row, "TRX_ID", "trx_id"),
+        "status": first_value(session_row, "TRX_STATUS", "trx_status", "STATUS"),
+        "lock_cnt": first_value(session_row, "LOCK_COUNT", "lock_count", "LOCK_CNT"),
+        "n_undo_pages": first_value(
+            session_row, "N_UNDO_PAGES", "n_undo_pages", "N_PAGES"
+        ),
     }
 
     # 当前 SQL
     current_sql = {
-        "sql_id": session_row.get("sql_id") or session_row.get("SQL_ID"),
-        "sql_text": session_row.get("sql_text") or session_row.get("SQL_TXT"),
-        "exec_time_ms": session_row.get("exec_time_ms") or session_row.get("EXEC_TIME"),
+        "sql_id": first_value(session_row, "SQL_ID", "sql_id"),
+        "sql_text": first_value(session_row, "SQL_TEXT", "sql_text", "SQL_TXT"),
+        "exec_time_ms": first_value(
+            session_row, "EXEC_TIME_MS", "exec_time_ms", "EXEC_TIME"
+        ),
     }
 
     # 线程信息
     thread = {
-        "thread_id": session_row.get("thread_id") or session_row.get("ID"),
-        "cpu_id": session_row.get("cpu_id") or session_row.get("PROCESSOR_ID"),
-        "wait_status": session_row.get("wait_status") or session_row.get("WAIT_STATUS"),
-        "wait_ms": session_row.get("THREAD_WAIT_TIME_MS"),
+        "thread_id": first_value(session_row, "THREAD_ID", "thread_id", "ID"),
+        "cpu_id": first_value(session_row, "CPU_ID", "cpu_id", "PROCESSOR_ID"),
+        "wait_status": first_value(session_row, "WAIT_STATUS", "wait_status"),
+        "wait_ms": first_value(
+            session_row, "THREAD_WAIT_TIME_MS", "thread_wait_time_ms"
+        ),
     }
 
     return clean_nulls(
@@ -719,7 +738,8 @@ def map_session_context(
                 "events": wait_events,
                 "recent_history": wait_history,
             },
-        }
+        },
+        drop_zero=False,
     )
 
 
@@ -739,18 +759,19 @@ def map_transaction_context(
             "wait_chain": {"blocked_by": empty, "blocking": empty},
         }
 
+    # 映射 SQL 公开别名，避免事务和会话字段因名称不一致丢失。
     transaction = {
-        "trx_id": trx_row.get("trx_id") or trx_row.get("ID"),
-        "status": trx_row.get("trx_status") or trx_row.get("STATUS"),
-        "read_only": trx_row.get("read_only") or trx_row.get("READ_ONLY"),
-        "lock_cnt": trx_row.get("lock_count") or trx_row.get("LOCK_CNT"),
-        "n_undo_pages": trx_row.get("n_undo_pages") or trx_row.get("N_PAGES"),
+        "trx_id": first_value(trx_row, "TRX_ID", "trx_id", "ID"),
+        "status": first_value(trx_row, "TRX_STATUS", "trx_status", "STATUS"),
+        "read_only": first_value(trx_row, "READ_ONLY", "read_only"),
+        "lock_cnt": first_value(trx_row, "LOCK_COUNT", "lock_count", "LOCK_CNT"),
+        "n_undo_pages": first_value(trx_row, "N_UNDO_PAGES", "n_undo_pages", "N_PAGES"),
     }
 
     session = {
-        "sess_id": trx_row.get("session_id") or trx_row.get("SESS_ID"),
-        "user_name": trx_row.get("user_name") or trx_row.get("USER_NAME"),
-        "current_sql": trx_row.get("CURRENT_SQL"),
+        "sess_id": first_value(trx_row, "SESSION_ID", "session_id", "SESS_ID"),
+        "user_name": first_value(trx_row, "USER_NAME", "user_name"),
+        "current_sql": first_value(trx_row, "CURRENT_SQL", "current_sql"),
     }
 
     blocked_by = [
@@ -776,13 +797,20 @@ def map_transaction_context(
                 "blocked_by": compact_table(blocked_by),
                 "blocking": compact_table(blocking),
             },
-        }
+        },
+        drop_zero=False,
     )
+
+
+def sql_stat_source(row: dict) -> str | None:
+    """返回规范化为大写的 SQL 统计来源。"""
+    source = first_value(row, "SOURCE", "source")
+    return str(source).upper() if source is not None else None
 
 
 def format_sql_stat_row(row: dict, mode: str) -> dict[str, Any] | None:
     """格式化单条 SQL 统计记录（#08 使用）"""
-    source = row.get("SOURCE")
+    source = sql_stat_source(row)
     if not source:
         return None
 
@@ -796,7 +824,7 @@ def format_sql_stat_row(row: dict, mode: str) -> dict[str, Any] | None:
 
     # execution
     execution: dict[str, Any] = {}
-    if mode == "delta" and source == "current":
+    if mode == "delta" and source == "CURRENT":
         execution["parse_elapsd_ms"] = row.get("delta_parse_elapsd_ms")
         execution["exec_cpu_ms"] = row.get("delta_exec_cpu_ms")
         execution["parse_cnt"] = row.get("delta_parse_count")
@@ -815,11 +843,11 @@ def format_sql_stat_row(row: dict, mode: str) -> dict[str, Any] | None:
 
     # io
     io_data: dict[str, Any] = {}
-    if mode == "delta" and source == "current":
-        io_data["logical_reads"] = row.get("DELTA_LOGICAL_READS")
-        io_data["physical_reads"] = row.get("DELTA_PHYSICAL_READS")
-        io_data["physical_writes"] = row.get("DELTA_PHYSICAL_WRITES")
-        io_data["tab_scan_cnt"] = row.get("DELTA_TAB_SCAN_COUNT")
+    if mode == "delta" and source == "CURRENT":
+        io_data["logical_reads"] = row.get("delta_logical_reads")
+        io_data["physical_reads"] = row.get("delta_physical_reads")
+        io_data["physical_writes"] = row.get("delta_physical_writes")
+        io_data["tab_scan_cnt"] = row.get("delta_tab_scan_count")
     else:
         io_data["logical_reads"] = row.get("LOGICAL_READS")
         io_data["physical_reads"] = row.get("PHYSICAL_READS")
@@ -835,9 +863,9 @@ def format_sql_stat_row(row: dict, mode: str) -> dict[str, Any] | None:
 
     # network
     net: dict[str, Any] = {}
-    if mode == "delta" and source == "current":
-        net["bytes_recv"] = row.get("DELTA_NET_BYTES_RECV")
-        net["bytes_send"] = row.get("DELTA_NET_BYTES_SEND")
+    if mode == "delta" and source == "CURRENT":
+        net["bytes_recv"] = row.get("delta_net_bytes_recv")
+        net["bytes_send"] = row.get("delta_net_bytes_send")
     else:
         net["bytes_recv"] = row.get("NET_BYTES_RECV")
         net["bytes_send"] = row.get("NET_BYTES_SEND")
@@ -855,13 +883,18 @@ def map_sql_execution_stats(
 ) -> dict[str, Any]:
     """格式化 SQL 执行统计输出，支持 delta / cumulative 两种模式。
 
-    当 delta_seconds > 0 且 prev_rows 存在时，仅对 source='current' 的行
+    当 delta_seconds > 0 且 prev_rows 存在时，仅对 SOURCE='CURRENT' 的行
     做 delta 计算，history 行保持不变。
     """
+    # SQL 返回大写 SOURCE，统一规范化后再过滤和计算 delta。
+    rows = [{**row, "SOURCE": sql_stat_source(row)} for row in rows]
+    if prev_rows is not None:
+        prev_rows = [{**row, "SOURCE": sql_stat_source(row)} for row in prev_rows]
+
     if delta_seconds > 0 and prev_rows is not None:
-        prev_current = [r for r in prev_rows if r.get("SOURCE") == "current"]
-        current_rows = [r for r in rows if r.get("SOURCE") == "current"]
-        history_rows = [r for r in rows if r.get("SOURCE") == "history"]
+        prev_current = [r for r in prev_rows if r.get("SOURCE") == "CURRENT"]
+        current_rows = [r for r in rows if r.get("SOURCE") == "CURRENT"]
+        history_rows = [r for r in rows if r.get("SOURCE") == "HISTORY"]
         if prev_current and current_rows:
             current_rows = compute_delta(
                 prev_current,
@@ -890,7 +923,7 @@ def map_sql_execution_stats(
 
     sql_text = ""
     if rows:
-        sql_text = rows[0].get("sql_text") or rows[0].get("SQL_TXT") or ""
+        sql_text = first_value(rows[0], "SQL_TEXT", "sql_text", "SQL_TXT") or ""
 
     stats = [stat for r in rows if (stat := format_sql_stat_row(r, mode))]
 

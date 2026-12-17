@@ -59,6 +59,21 @@ class TestEventBaseClass:
 class TestSubscribeAndPublish:
     """基础订阅 / 发布"""
 
+    # 生命周期意外重复装配同一 handler 时只处理一次事件。
+    async def test_duplicate_subscription_is_idempotent(self):
+        bus = EventService()
+        received = []
+
+        async def handler(event: _SampleEvent) -> None:
+            received.append(event)
+
+        first = bus.subscribe(_SampleEvent, handler, owner="datasource")
+        second = bus.subscribe(_SampleEvent, handler, owner="datasource")
+        await bus.publish_strict(_SampleEvent(payload="once"))
+
+        assert first is second
+        assert len(received) == 1
+
     async def test_publish_no_subscribers_returns_empty_result(self):
         bus = EventService()
         result = await bus.publish(_SampleEvent(payload="x"))

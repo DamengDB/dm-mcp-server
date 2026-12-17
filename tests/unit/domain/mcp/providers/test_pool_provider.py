@@ -32,15 +32,17 @@ class TestProviders:
         return svc
 
     def test_query_exec_provider_registers_tool(
-        self, mock_pool_service, mock_datasource_service
+        self, mock_pool_service, mock_datasource_service,
+        sql_guard,
     ):
-        p = QueryExecMCPProvider(mock_datasource_service)
+        p = QueryExecMCPProvider(mock_datasource_service, sql_guard)
         tools = [t.name for t in p.list_tools()]
         assert "exec_query" in tools
 
     def test_inspection_provider_registers_tool(
-        self, mock_pool_service, mock_datasource_service
+        self, mock_pool_service, mock_datasource_service,
+        sql_guard,
     ):
-        p = InspectionMCPProvider(mock_datasource_service)
+        p = InspectionMCPProvider(mock_datasource_service, sql_guard)
         tools = [t.name for t in p.list_tools()]
         assert len(tools) >= 1

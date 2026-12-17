@@ -1,6 +1,6 @@
+import json
 import logging
 import uuid
-from typing import Any
 
 from pydantic import SecretStr, ValidationError
 from starlette.authentication import requires
@@ -207,8 +207,23 @@ class DataSourceController(BaseController):
     async def handle_test_new(self, request: Request) -> JSONResponse:
         try:
             body = await request.json()
-            if not body.get("name"):
+            source_name = body.get("name")
+            if not source_name:
                 body["name"] = "_test_"
+            # 兼容带名称的旧请求；无身份的空密码请求不得使用 DTO 默认密码。
+            if not body.get("password") or str(body["password"]).startswith("*"):
+                existing = (
+                    await self.datasource_service.get_datasource(source_name)
+                    if source_name else None
+                )
+                if existing is not None:
+                    body["password"] = existing.password
+                else:
+                    return self.error(
+                        error="未找到可复用的已保存密码，请输入密码后测试连接",
+                        code=ErrorCode.VALIDATION_ERROR,
+                        status_code=400,
+                    )
             dto = DataSourceCreateDTO(**body)
             model = _dto_to_model(dto)
             result = await self.pool_service.test_connection(model)
@@ -233,13 +248,46 @@ class DataSourceController(BaseController):
             if not ds:
                 return self.error(error=f"数据源不存在: {name}", code=ErrorCode.DATASOURCE_NOT_FOUND, status_code=404)
 
-            result = await self.pool_service.test_connection(ds)
+            # 编辑态用原数据源身份取密码，并测试尚未保存的连接参数。
+            try:
+                overrides = await request.json()
+            except json.JSONDecodeError as exc:
+                if exc.doc.strip():
+                    return self.error(
+                        error="连接配置不是有效的 JSON",
+                        code=ErrorCode.VALIDATION_ERROR,
+                        status_code=400,
+                    )
+                overrides = {}
+            if not isinstance(overrides, dict):
+                return self.error(
+                    error="连接配置必须为 JSON 对象",
+                    code=ErrorCode.VALIDATION_ERROR,
+                    status_code=400,
+                )
+            config = ds.to_dict(include_password=True)
+            config.update(overrides)
+            config["name"] = name
+            password = overrides.get("password")
+            if not password or (isinstance(password, str) and password.startswith("*")):
+                config["password"] = ds.password
+            dto = DataSourceUpdateDTO(**config)
+            model = _dto_to_model(dto, owner_id=ds.owner_id)
+            model.id = ds.id
+            result = await self.pool_service.test_connection(model)
 
             if result.get("success"):
                 return self.success(data={"name": name}, message=result.get("message", "连接测试成功"))
             else:
                 return self.error(error=result.get("message", "连接测试失败"), code=ErrorCode.CONNECTION_TEST_FAILED, status_code=400)
 
+        except ValidationError as e:
+            logger.error(f"数据源配置验证失败: {e}")
+            return self.error(
+                error=f"配置验证失败: {self.format_validation_error(e)}",
+                code=ErrorCode.VALIDATION_ERROR,
+                status_code=400,
+            )
         except Exception as e:
             logger.error(f"测试连接失败: {e}")
             return self.error(error=str(e), code=ErrorCode.CONNECTION_TEST_FAILED, status_code=500)

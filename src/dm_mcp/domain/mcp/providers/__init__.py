@@ -5,6 +5,7 @@ from .function import FunctionMCPProvider
 from .generic_sql import GenericSqlMCPProvider
 from .inspection import InspectionMCPProvider
 from .metadata import MetadataMCPProvider
+from .ops import OpsMCPProvider
 from .query_exec import QueryExecMCPProvider
 
 __all__ = [
@@ -15,5 +16,6 @@ __all__ = [
     "GenericSqlMCPProvider",
     "InspectionMCPProvider",
     "MetadataMCPProvider",
+    "OpsMCPProvider",
     "QueryExecMCPProvider",
 ]

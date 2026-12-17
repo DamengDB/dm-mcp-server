@@ -3,6 +3,7 @@
 from typing import Any
 
 from dm_mcp.core.mcp.format import to_table
+from dm_mcp.domain.mcp.sql_guard import SqlRiskReport
 
 
 def query_result(rows: list[Any]) -> dict[str, Any]:
@@ -10,20 +11,20 @@ def query_result(rows: list[Any]) -> dict[str, Any]:
     return to_table(rows)
 
 
-def sql_risk_report(report) -> dict[str, Any]:
-    """格式化 SQL 风险分析报告输出。"""
+def sql_risk_report(report: SqlRiskReport) -> dict[str, Any]:
+    """格式化 SQL 风险分析报告输出（spec 4.3.7 的 10 个字段）。"""
     return {
-        "normalized_sql": report.normalized_sql,
+        "risk_level": report.risk_level.value,
+        "reason_code": report.reason_code.value,
+        "reason": report.reason,
         "statement_type": report.statement_type,
         "is_select": report.is_select,
         "has_for_update": report.has_for_update,
-        "has_lock_table": report.has_lock_table,
-        "write_tokens": report.write_tokens,
-        "tx_tokens": report.tx_tokens,
-        "calls": report.calls,
-        "unknown_calls": report.unknown_calls,
-        "risky_calls": report.risky_calls,
-        "risk_level": report.risk_level.value,
-        "reason": report.reason,
-        "details": report.details,
+        "function_calls": report.function_calls,
+        "disallowed_calls": report.disallowed_calls,
+        "sequence_refs": report.sequence_refs,
+        "diagnostics": [
+            {"offset": diagnostic.offset, "message": diagnostic.message}
+            for diagnostic in report.diagnostics
+        ],
     }

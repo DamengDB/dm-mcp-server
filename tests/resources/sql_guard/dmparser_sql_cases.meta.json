@@ -1,0 +1,12 @@
+{
+  "source_repo": "dmpr-opensource/dm-sql-parser",
+  "exported_at": "2026-12-14",
+  "dmparser_version": "0.1.0",
+  "dmparser_build_commit": "0608adc09692fc4871727049d1cb87aef5b77546",
+  "dmparser_registry_fingerprint": "2227638b2be44909",
+  "baseline_sha256": "e26a8cfcabac468100d664e1d2b026941b6be6e441daf9b7ff3536761a0c3859",
+  "snapshot_sha256": "b209aa8e4f11040118a55290d67b576de4f92a0fac530ca94e60b2a3a8e83046",
+  "total": 14059,
+  "accept": 11551,
+  "reject": 2508
+}

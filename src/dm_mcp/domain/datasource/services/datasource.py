@@ -39,6 +39,8 @@ from .pool import AsyncPoolService
 from dm_mcp.core.service import BaseService
 from dm_mcp.infra.config import Settings
 from dm_mcp.infra.persistence.pool_config import DmPoolConfig
+from dm_mcp.core.exceptions import QueryTimeoutError
+from dm_mcp.domain.datasource.dm_error_mapper import translate_dm_driver_error
 
 
 logger = logging.getLogger(__name__)
@@ -293,8 +295,37 @@ class DataSourceService(BaseService):
                     "summary": f"执行完成，返回 {len(result)} 行",
                 }
 
+            except TimeoutError as e:
+                duration_ms = round((time.time() - start_all) * 1000, 3)
+                last_err: Exception = (
+                    QueryTimeoutError(
+                        source=chosen_source,
+                        timeout=timeout_s if timeout_s is not None else 0,
+                        sql=sql,
+                    )
+                    if timeout_s is not None and timeout_s > 0
+                    else e
+                )
+
+                self._record_metrics(
+                    source=chosen_source,
+                    is_read_only=is_read_only,
+                    sql_type=sql_type,
+                    status="timeout",
+                    duration_ms=duration_ms,
+                    retries=attempt,
+                    error=True,
+                )
+
+                if attempt < max_retries:
+                    await asyncio.sleep(backoff_ms / 1000.0)
+                    continue
+                raise last_err from e
+
             except Exception as e:
-                last_err = e
+                last_err = translate_dm_driver_error(
+                    e, source=chosen_source, sql=sql
+                )
                 duration_ms = round((time.time() - start_all) * 1000, 3)
 
                 self._record_metrics(

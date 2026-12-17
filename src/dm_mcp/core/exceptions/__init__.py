@@ -23,6 +23,7 @@ from .db_errors import (
     DatabaseError,
     DataSourceNotFoundError,
     QueryExecutionError,
+    QueryTimeoutError,
 )
 from .provider_errors import (
     CliGroupConflictError,
@@ -67,6 +68,7 @@ __all__ = [
     "ConnectionPoolError",
     "DataSourceNotFoundError",
     "QueryExecutionError",
+    "QueryTimeoutError",
     # Provider
     "MCPProviderError",
     "MCPProviderLoadError",

@@ -129,19 +129,16 @@ class TestDataMCPProvider:
             return_value=mock_datasource
         )
         mock_datasource_service.execute_query = AsyncMock(
-            side_effect=[
-                {"result": []},  # GATHER_TABLE_STATS
-                {
-                    "result": [
-                        {
-                            "OWNER": "TEST_SCHEMA",
-                            "TABLE_NAME": "TEST_TABLE",
-                            "NUM_ROWS": 1000,
-                            "BLOCKS": 50,
-                        }
-                    ]
-                },  # 查询结果
-            ]
+            return_value={
+                "result": [
+                    {
+                        "OWNER": "TEST_SCHEMA",
+                        "TABLE_NAME": "TEST_TABLE",
+                        "NUM_ROWS": 1000,
+                        "BLOCKS": 50,
+                    }
+                ]
+            }
         )
 
         provider = DataMCPProvider(mock_datasource_service)
@@ -155,12 +152,84 @@ class TestDataMCPProvider:
         assert result is not None
 
     @pytest.mark.asyncio
-    async def test_get_table_basic_info_gather_stats_error(
+    async def test_get_table_basic_info_wrong_schema(
         self,
         mock_mcp_context,
         mock_datasource_service,
     ):
-        """测试收集统计信息失败"""
+        """测试 schema 错误时返回明确提示"""
+        ctx, _datasource_id = mock_mcp_context
+
+        mock_datasource = MagicMock()
+        mock_datasource.name = "test_db"
+        mock_datasource_service.get_datasource_by_id = AsyncMock(
+            return_value=mock_datasource
+        )
+        mock_datasource_service.execute_query = AsyncMock(
+            side_effect=[
+                {"result": []},
+                {
+                    "result": [
+                        {"OWNER": "BENCHMARKSQL", "TABLE_NAME": "BMSQL_ORDER_LINE"}
+                    ]
+                },
+            ]
+        )
+
+        provider = DataMCPProvider(mock_datasource_service)
+
+        with MCPContext.as_current(ctx):
+            with pytest.raises(MCPExecutionError) as exc:
+                await provider.mcp.call_tool(
+                    "get_table_basic_info",
+                    {
+                        "schema_name": "BENCHMARKSOL",
+                        "table_name": "BMSQL_ORDER_LINE",
+                    },
+                )
+
+        assert exc.value.error_code == "TABLE_NOT_IN_SCHEMA"
+        assert "BENCHMARKSQL" in exc.value.message
+
+    @pytest.mark.asyncio
+    async def test_get_table_basic_info_not_found(
+        self,
+        mock_mcp_context,
+        mock_datasource_service,
+    ):
+        """测试表不存在时返回明确错误"""
+        ctx, _datasource_id = mock_mcp_context
+
+        mock_datasource = MagicMock()
+        mock_datasource.name = "test_db"
+        mock_datasource_service.get_datasource_by_id = AsyncMock(
+            return_value=mock_datasource
+        )
+        mock_datasource_service.execute_query = AsyncMock(
+            side_effect=[
+                {"result": []},
+                {"result": []},
+            ]
+        )
+
+        provider = DataMCPProvider(mock_datasource_service)
+
+        with MCPContext.as_current(ctx):
+            with pytest.raises(MCPExecutionError) as exc:
+                await provider.mcp.call_tool(
+                    "get_table_basic_info",
+                    {"schema_name": "MISSING", "table_name": "NO_SUCH_TABLE"},
+                )
+
+        assert exc.value.error_code == "TABLE_NOT_FOUND"
+
+    @pytest.mark.asyncio
+    async def test_get_table_basic_info_query_error(
+        self,
+        mock_mcp_context,
+        mock_datasource_service,
+    ):
+        """测试查询表统计信息失败"""
         ctx, datasource_id = mock_mcp_context
 
         mock_datasource = MagicMock()
@@ -169,13 +238,13 @@ class TestDataMCPProvider:
             return_value=mock_datasource
         )
         mock_datasource_service.execute_query = AsyncMock(
-            side_effect=Exception("Stats error")
+            side_effect=Exception("Query error")
         )
 
         provider = DataMCPProvider(mock_datasource_service)
 
         with MCPContext.as_current(ctx):
-            with pytest.raises(Exception, match="Stats error"):
+            with pytest.raises(Exception, match="Query error"):
                 await provider.mcp.call_tool(
                     "get_table_basic_info",
                     {"schema_name": "TEST_SCHEMA", "table_name": "TEST_TABLE"},

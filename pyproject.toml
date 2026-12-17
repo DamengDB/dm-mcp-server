@@ -9,6 +9,10 @@ dependencies = [
     # 达梦数据库依赖
     "dmasync>=1.0.0",
     "dmpython>=2.5.30",
+    # 达梦 SQL 解析器（ctypes 绑定）：未发布到包仓库，wheel 随项目分发在 vendor/wheels，
+    # 经下方 [tool.uv] find-links 从项目内目录解析。语法树 kind 编号与节点形状是守卫与
+    # 共享库之间的隐式约定，因此固定精确版本，升级属有意识变更（见 vendor/wheels/README.md）
+    "dmparser==0.1.0",
     # Configuration and serialization
     "pydantic>=2.5.0",
     "pydantic-settings>=2.1.0",
@@ -41,7 +45,7 @@ dependencies = [
     "asyncssh>=2.14.0",
 ]
 name = "dm-mcp-server"
-version = "0.2.0"
+version = "0.3.0"
 description = "达梦数据库 MCP 服务核心框架库"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -97,14 +101,23 @@ monitoring = [
 ]
 
 
+# dmparser 的 wheel 查找来源：项目内相对目录（相对本 pyproject.toml），目录里只入库
+# dmparser 的 wheel 与说明文件。uv 按平台标签各选各的（Windows 选 win_amd64，Linux x64 选
+# manylinux_2_14_x86_64），其它平台没有可装的 wheel 时直接报错，不回退到其它来源。
+# pip 不读这一节，Dockerfile 的安装命令单独加 --find-links（见 vendor/wheels/README.md）
+[tool.uv]
+find-links = ["vendor/wheels"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/dm_mcp"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "src/main.py" = "main.py"
 
+# vendor/wheels 里是随项目分发的 dmparser wheel（win_amd64 与 manylinux_2_14_x86_64
+# 两个平台各一个），sdist 必须带上，否则从 sdist 安装时找不到该依赖。
 [tool.hatch.build.targets.sdist]
-include = ["src/dm_mcp", "README.md"]
+include = ["src/dm_mcp", "vendor/wheels", "README.md"]
 
 # Black configuration
 [tool.black]

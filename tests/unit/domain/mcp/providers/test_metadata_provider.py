@@ -18,6 +18,10 @@ from dm_mcp.core.mcp.context import MCPContext
 from dm_mcp.infra.persistence.datasource_context import DatasourceContext
 from dm_mcp.core.auth.auth_context import AuthContext
 from dm_mcp.infra.metrics.metrics_context import MetricsContext
+from dm_mcp.domain.mcp.entities.table_entity import TableEntity
+from dm_mcp.domain.db_metadata.services.db_config import (
+    DbConfigService, DbMetadataPolicy, ObjectRule,
+)
 
 
 def _mock_datasource_setup(mock_datasource_service):
@@ -31,6 +35,75 @@ def _mock_datasource_setup(mock_datasource_service):
 
 class TestMetadataMCPProvider:
     """MetadataMCPProvider测试类"""
+
+    # 全库查询包含 schema 标识，且空串与 None 等价。
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("schema", [None, ""])
+    async def test_db_objects_list_all_schemas(self, provider, mock_mcp_context, schema):
+        ctx, _ = mock_mcp_context
+        provider._get_current_datasource_name = AsyncMock(return_value="test_db")
+        provider._query_tables = AsyncMock(return_value=[
+            TableEntity(schema_name="SYSDBA", table_name="DATASOURCES", comment="data")
+        ])
+        provider._query_views = AsyncMock(return_value=[
+            TableEntity(schema_name="APP", table_name="V_USERS", table_type="VIEW")
+        ])
+
+        with MCPContext.as_current(ctx):
+            result = await provider._tool_get_db_objects_list(schema, None, True)
+
+        assert result["schema"] is None
+        assert result["tables"] == [{
+            "SCHEMA_NAME": "SYSDBA", "TABLE_NAME": "DATASOURCES", "COMMENT": "data"
+        }]
+        assert result["views"] == [{
+            "SCHEMA_NAME": "APP", "VIEW_NAME": "V_USERS", "COMMENT": None
+        }]
+        provider._query_tables.assert_awaited_once_with(None, True, None)
+        provider._query_views.assert_awaited_once_with(None, True, None)
+
+    @pytest.mark.asyncio
+    async def test_db_objects_list_omitted_schema(self, provider, mock_mcp_context):
+        ctx, _ = mock_mcp_context
+        provider._query_tables = AsyncMock(return_value=[])
+        provider._query_views = AsyncMock(return_value=[])
+
+        with MCPContext.as_current(ctx):
+            result = await provider.mcp.call_tool("get_db_objects_list", {})
+
+        assert result == {"schema": None, "object_type": None, "tables": [], "views": []}
+
+    @pytest.mark.asyncio
+    async def test_db_objects_list_all_schemas_honors_type_and_policy(
+        self, provider, mock_mcp_context
+    ):
+        ctx, _ = mock_mcp_context
+        provider._get_current_datasource_name = AsyncMock(return_value="test_db")
+        policy = DbMetadataPolicy(datasource_id=ctx.datasource.datasource_id)
+        policy.ds_schema_rules["HIDDEN"] = ObjectRule(access_policy="deny")
+        policy.ds_table_rules[("APP", "SECRET")] = ObjectRule(access_policy="deny")
+        policy.ds_view_rules[("APP", "V_SECRET")] = ObjectRule(access_policy="deny")
+        config = MagicMock(spec=DbConfigService)
+        config.get_metadata_policy = AsyncMock(return_value=policy)
+        config.is_visible = DbConfigService.is_visible
+        config.get_comment = DbConfigService.get_comment
+        provider._db_config_service = config
+        provider._query_tables = AsyncMock(return_value=[
+            TableEntity(schema_name="HIDDEN", table_name="SECRET"),
+            TableEntity(schema_name="APP", table_name="USERS"),
+            TableEntity(schema_name="APP", table_name="SECRET"),
+        ])
+        provider._query_views = AsyncMock(return_value=[
+            TableEntity(schema_name="APP", table_name="V_USERS", table_type="VIEW"),
+            TableEntity(schema_name="APP", table_name="V_SECRET", table_type="VIEW"),
+        ])
+
+        with MCPContext.as_current(ctx):
+            result = await provider._tool_get_db_objects_list(None, None, False)
+
+        assert result["tables"] == [{"SCHEMA_NAME": "APP", "TABLE_NAME": "USERS"}]
+        assert result["views"] == [{"SCHEMA_NAME": "APP", "VIEW_NAME": "V_USERS"}]
+        config.get_metadata_policy.assert_awaited_once_with(ctx.datasource.datasource_id)
 
     @pytest.fixture
     def mock_datasource_service(self):
@@ -575,7 +648,7 @@ class TestMetadataMCPProviderEdgeCases:
     async def test_get_db_objects_list_no_schema(
         self, mock_datasource_service, mock_db_metadata_service
     ):
-        """测试获取对象列表不传schema"""
+        """测试获取对象列表不传 schema（全库路径）"""
         provider = MetadataMCPProvider(
             mock_datasource_service,
             db_metadata_service=mock_db_metadata_service,
@@ -589,14 +662,20 @@ class TestMetadataMCPProviderEdgeCases:
         )
 
         _mock_datasource_setup(mock_datasource_service)
-        mock_db_metadata_service.list_tables = AsyncMock(return_value=[])
+        provider._query_tables = AsyncMock(return_value=[])
+        provider._query_views = AsyncMock(return_value=[])
 
         with MCPContext.as_current(ctx):
             result = await provider.mcp.call_tool(
                 "get_db_objects_list", {"schema": None, "object_type": "TABLE"}
             )
 
-        assert result == {}
+        assert result == {
+            "schema": None,
+            "object_type": "TABLE",
+            "tables": [],
+            "views": [],
+        }
 
 
 class TestMetadataMCPProviderResources:

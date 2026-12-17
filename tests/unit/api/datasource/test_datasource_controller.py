@@ -1157,6 +1157,133 @@ class TestDataSourceControllerEnableDisableExtended:
 class TestDataSourceControllerTestConnectionExtended:
     """handle_test_new / handle_test_existing 扩展测试"""
 
+    # 编辑态密码留空时用已保存密码测试当前表单配置。
+    @pytest.mark.asyncio
+    async def test_handle_test_new_uses_saved_password_for_existing_name(
+        self, controller, mock_datasource_service, mock_pool_service, sample_datasource
+    ):
+        mock_datasource_service.get_datasource.return_value = sample_datasource
+        request = create_authenticated_request(json_data={
+            "name": "test_ds", "host": "new-host", "port": 5238,
+            "user": "SYSDBA", "password": "",
+        })
+
+        response = await controller.handle_test_new(request)
+
+        assert response.status_code == 200
+        tested = mock_pool_service.test_connection.await_args.args[0]
+        assert tested.password == sample_datasource.password
+        assert tested.host == "new-host"
+        assert tested.port == 5238
+
+    @pytest.mark.asyncio
+    async def test_handle_test_new_rejects_blank_password_without_saved_source(
+        self, controller, mock_pool_service
+    ):
+        request = create_authenticated_request(json_data={
+            "name": "new_ds", "password": "",
+        })
+
+        response = await controller.handle_test_new(request)
+
+        assert response.status_code == 400
+        assert "请输入密码" in _decode_response(response)["error"]
+        mock_pool_service.test_connection.assert_not_awaited()
+
+    # 覆盖真实旧前端既不传名称、也省略空密码的请求。
+    @pytest.mark.asyncio
+    async def test_handle_test_new_rejects_omitted_password_and_name(
+        self, controller, mock_datasource_service, mock_pool_service, sample_datasource
+    ):
+        mock_datasource_service.get_datasource.return_value = sample_datasource
+        request = create_authenticated_request(json_data={
+            "host": "localhost", "port": 5236, "user": "SYSDBA",
+        })
+        response = await controller.handle_test_new(request)
+        assert response.status_code == 400
+        assert _decode_response(response)["code"] == ErrorCode.VALIDATION_ERROR
+        mock_datasource_service.get_datasource.assert_not_awaited()
+        mock_pool_service.test_connection.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("password", [None, "", "******", "new-password"])
+    async def test_handle_test_existing_tests_draft_without_saving(
+        self, controller, mock_datasource_service, mock_pool_service,
+        sample_datasource, password,
+    ):
+        sample_datasource.password = "saved-password"
+        sample_datasource.dsn = "saved-dsn"
+        sample_datasource.owner_id = "owner"
+        mock_datasource_service.get_datasource.return_value = sample_datasource
+        draft = {
+            "name": "renamed_ds", "host": "new-host", "port": 5238,
+            "user": "NEWUSER", "dsn": "",
+        }
+        if password is not None:
+            draft["password"] = password
+        request = create_authenticated_request(
+            path_params={"name": "test_ds"}, json_data=draft,
+        )
+        response = await controller.handle_test_existing(request)
+        assert response.status_code == 200
+        tested = mock_pool_service.test_connection.await_args.args[0]
+        expected_password = "new-password" if password == "new-password" else "saved-password"
+        assert tested.name == "test_ds"
+        assert tested.password == expected_password
+        assert (tested.host, tested.port, tested.user, tested.dsn) == (
+            "new-host", 5238, "NEWUSER", "",
+        )
+        assert tested.id == sample_datasource.id
+        assert tested.owner_id == "owner"
+        assert sample_datasource.host == "localhost"
+        assert sample_datasource.dsn == "saved-dsn"
+        assert sample_datasource.password == "saved-password"
+        mock_datasource_service.update_datasource.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_handle_test_existing_accepts_empty_body(
+        self, controller, mock_datasource_service, mock_pool_service, sample_datasource
+    ):
+        mock_datasource_service.get_datasource.return_value = sample_datasource
+        request = create_authenticated_request(path_params={"name": "test_ds"})
+        request.json.side_effect = json.JSONDecodeError("empty", "", 0)
+        response = await controller.handle_test_existing(request)
+        assert response.status_code == 200
+        tested = mock_pool_service.test_connection.await_args.args[0]
+        assert tested.password == sample_datasource.password
+        assert tested.host == sample_datasource.host
+
+    @pytest.mark.asyncio
+    async def test_handle_test_existing_rejects_invalid_draft(
+        self, controller, mock_datasource_service, mock_pool_service, sample_datasource
+    ):
+        mock_datasource_service.get_datasource.return_value = sample_datasource
+        request = create_authenticated_request(
+            path_params={"name": "test_ds"}, json_data={"deploy_type": "invalid"},
+        )
+        response = await controller.handle_test_existing(request)
+        assert response.status_code == 400
+        assert _decode_response(response)["code"] == ErrorCode.VALIDATION_ERROR
+        mock_pool_service.test_connection.assert_not_awaited()
+
+    # 非法草稿请求应返回参数错误，不应发起数据库连接。
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("invalid_json", [False, True])
+    async def test_handle_test_existing_rejects_invalid_body(
+        self, controller, mock_datasource_service, mock_pool_service,
+        sample_datasource, invalid_json,
+    ):
+        mock_datasource_service.get_datasource.return_value = sample_datasource
+        request = create_authenticated_request(path_params={"name": "test_ds"})
+        if invalid_json:
+            request.json.side_effect = json.JSONDecodeError("invalid", "{bad", 1)
+        else:
+            request.json.return_value = []
+        response = await controller.handle_test_existing(request)
+        assert response.status_code == 400
+        assert _decode_response(response)["code"] == ErrorCode.VALIDATION_ERROR
+        mock_pool_service.test_connection.assert_not_awaited()
+
     @pytest.mark.asyncio
     async def test_handle_test_new_success(self, controller, mock_pool_service):
         """测试新数据源连接成功"""

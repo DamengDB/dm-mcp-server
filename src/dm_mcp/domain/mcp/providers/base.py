@@ -35,7 +35,8 @@ class BaseDataSourceMCPProvider(BaseMCPProvider):
         *,
         sql: str,
         params: Any | None = None,
-        max_rows: int = 2000,
+        # None 允许全库元数据查询不被默认条数截断。
+        max_rows: int | None = 2000,
         timeout: float | None = None,
         read_only: bool = False,
         schema: str | None = None,
@@ -49,6 +50,7 @@ class BaseDataSourceMCPProvider(BaseMCPProvider):
             max_rows=max_rows,
             timeout=timeout,
             read_only=read_only,
+            # BUG134441: 透传目标 schema，确保 EXPLAIN 在指定模式下解析对象。
             schema=schema,
         )
         return r.get("result", [])

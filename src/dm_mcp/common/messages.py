@@ -124,6 +124,19 @@ MSG_DATASOURCE_NAME_MUST_BE_UNIQUE = "数据源名称必须唯一"
 MSG_DATASOURCE_DEPLOY_TYPE_INVALID = "无效的 deploy_type 值: {deploy_type}"
 MSG_DATASOURCE_DPC_TYPE_MISMATCH = "当前数据源 deploy_type={deploy_type}，期望 dmdpc"
 MSG_DATASOURCE_CONNECTION_TIMEOUT = "数据源 '{name}' 连接超时，请检查网络或数据库服务状态"
+MSG_QUERY_EXECUTION_TIMEOUT = (
+    "SQL 执行超时（{timeout}s），数据源「{source}」。"
+    "常见原因：大表全表扫描、复杂聚合/排序、锁等待或数据库负载过高。"
+    "建议：缩小查询范围、添加过滤条件、为工具传入更大的 timeout 参数，或检查执行计划。"
+)
+MSG_DB_DRIVER_CONNECTION_FAILED = (
+    "无法连接数据库{datasource_hint}，请检查地址、端口、网络与数据库服务状态"
+    "（达梦错误码 {code}）"
+)
+MSG_DB_DRIVER_INVALID_SCHEMA = "无效的模式名（达梦错误码 -7018）：{detail}"
+MSG_DB_DRIVER_INVALID_TABLE = "无效的表名（达梦错误码 -7019）：{detail}"
+MSG_DB_DRIVER_ERROR = "数据库操作失败（达梦错误码 {code}）：{detail}"
+MSG_DB_DRIVER_ERROR_GENERIC = "数据库操作失败，请查看服务日志获取详情"
 MSG_DB_ENGINE_NOT_INIT = "数据库引擎未初始化，请先调用 init_db()"
 MSG_DB_SESSION_FACTORY_NOT_INIT = "数据库会话工厂未初始化，请先调用 init_db()"
 MSG_DB_UNSUPPORTED_TYPE = "不支持的数据库类型: {db_type}"

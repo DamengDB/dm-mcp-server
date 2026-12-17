@@ -19,16 +19,29 @@ class OwnedQuery:
     权限规则（统一适用于所有用户，包括 admin）：
     1. ``owner_id is None`` → 公共记录，所有人可见
     2. ``owner_id == user_id`` → 所有者可见
-    3. 其他情况 → 拒绝访问
+    3. Token 显式授权的数据源 ID → 可见
+    4. 其他情况 → 拒绝访问
     """
 
     @staticmethod
-    def _current_user() -> str | None:
+    def _current_auth() -> AuthContext | None:
         try:
-            ctx = AuthContext.get()
-            return ctx.user_id
+            return AuthContext.get()
         except ValueError:
             return None
+
+    @classmethod
+    def _current_user(cls) -> str | None:
+        ctx = cls._current_auth()
+        return ctx.user_id if ctx else None
+
+    @classmethod
+    def _granted_ids(cls) -> list[str]:
+        """Token 显式授予的资源 ID（主要用于数据源）。"""
+        ctx = cls._current_auth()
+        if ctx is None or ctx.auth_type != "token":
+            return []
+        return list(ctx.datasource_ids or [])
 
     @classmethod
     def filter(cls, stmt: Select, model_cls) -> Select:
@@ -45,9 +58,11 @@ class OwnedQuery:
             Select: 注入过滤条件后的查询语句
         """
         user_id = cls._current_user()
-        return stmt.where(
-            (model_cls.owner_id == user_id) | (model_cls.owner_id.is_(None))
-        )
+        visibility = (model_cls.owner_id == user_id) | (model_cls.owner_id.is_(None))
+        granted = cls._granted_ids()
+        if granted and hasattr(model_cls, "id"):
+            visibility = visibility | model_cls.id.in_(granted)
+        return stmt.where(visibility)
 
     @classmethod
     def check_access(cls, model) -> None:
@@ -66,6 +81,11 @@ class OwnedQuery:
         if model.owner_id is None:
             return
         if model.owner_id == user_id:
+            return
+
+        # stdio / HTTP Token 可访问显式授予的数据源。
+        model_id = getattr(model, "id", None)
+        if model_id is not None and str(model_id) in cls._granted_ids():
             return
 
         name = getattr(model, "name", None) or getattr(model, "id", "unknown")
